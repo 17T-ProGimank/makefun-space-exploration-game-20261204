@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Starfall Survey — a space exploration game</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #05070f; font-family: "Segoe UI", system-ui, -apple-system, sans-serif; }
+  #stage { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; }
+  #game { display: block; touch-action: none; }
+  .panel { position: absolute; background: rgba(8, 14, 28, 0.82); border: 1px solid #2c4a6e; border-radius: 8px; color: #eef3fa; box-sizing: border-box; }
+  /* Top bar: mission identity, clock, resources, fuel. */
+  #topbar { top: 10px; left: 10px; right: 10px; display: flex; align-items: center; gap: 18px; padding: 8px 14px; }
+  #topbar .title { font-size: 20px; font-weight: 800; letter-spacing: 2px; color: #ffd166; white-space: nowrap; }
+  #objective { font-size: 12px; color: #93a7c4; letter-spacing: 0.5px; flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .stat { font-size: 15px; font-weight: 700; white-space: nowrap; }
+  .stat.danger { color: #ff6b6b; }
+  #fuel-wrap { display: flex; align-items: center; gap: 8px; }
+  #fuel-track { width: 130px; height: 12px; background: #16233a; border: 1px solid #2c4a6e; border-radius: 6px; overflow: hidden; }
+  #fuel-bar { display: block; height: 100%; width: 100%; background: #4fc3f7; transition: width 0.2s; }
+  #fuel-bar.low { background: #ff6b6b; }
+  #fuel-text { font-size: 12px; font-weight: 700; color: #4fc3f7; white-space: nowrap; }
+  /* Discovery log, right side. */
+  #log-panel { top: 64px; right: 10px; width: 340px; padding: 10px 12px; }
+  #log-panel h2 { margin: 0 0 6px; font-size: 12px; letter-spacing: 2px; color: #7fd4ff; }
+  #log { list-style: none; margin: 0; padding: 0; font-size: 12.5px; line-height: 1.45; }
+  #log li { margin-bottom: 5px; }
+  #log .log-time { color: #7fd4ff; font-weight: 700; margin-right: 4px; }
+  #log li.log-good { color: #b8ecc0; }
+  #log li.log-warn { color: #ffd9a8; }
+  #log li.log-bad { color: #ffb3b3; }
+  /* Plotted course, left side under the top bar. */
+  #course { top: 64px; left: 10px; padding: 8px 12px; font-size: 13px; color: #ffd166; }
+  /* Minimap, bottom right. */
+  #map-panel { right: 10px; bottom: 10px; padding: 6px 8px 4px; }
+  #map-panel .map-label { font-size: 11px; letter-spacing: 2px; color: #7fd4ff; margin-bottom: 4px; }
+  #minimap { display: block; width: 200px; height: 140px; }
+  /* Controls hint, bottom left. */
+  #hint { left: 10px; bottom: 10px; padding: 8px 12px; font-size: 12px; color: #93a7c4; line-height: 1.6; }
+  #hint b { color: #eef3fa; }
+  /* Contextual action prompt, bottom centre. */
+  #prompt { left: 50%; bottom: 14px; transform: translateX(-50%); padding: 8px 16px; font-size: 14px; font-weight: 700; letter-spacing: 1px; color: #ffd166; white-space: nowrap; }
+  .hidden { display: none !important; }
+  /* Full-screen overlays: title, pause, end. */
+  .overlay { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; background: rgba(3, 5, 12, 0.72); z-index: 10; }
+  .overlay-card { max-width: 620px; padding: 28px 36px; text-align: center; background: rgba(8, 14, 28, 0.94); border: 1px solid #2c4a6e; border-radius: 12px; color: #eef3fa; }
+  .overlay-card h1 { margin: 0 0 6px; font-size: 40px; letter-spacing: 4px; color: #ffd166; }
+  .overlay-card h2 { margin: 0 0 10px; font-size: 30px; letter-spacing: 2px; }
+  .overlay-card h2.win { color: #7ddc7a; }
+  .overlay-card h2.lose { color: #ff6b6b; }
+  .overlay-card p { margin: 8px 0; font-size: 15px; line-height: 1.55; color: #c6d4e8; }
+  .overlay-card .keys { font-size: 13px; color: #93a7c4; }
+  .overlay-card .keys b { color: #eef3fa; }
+  .overlay-card .cta { margin-top: 16px; font-size: 16px; font-weight: 700; color: #ffd166; letter-spacing: 1px; }
+  #end-stats { font-size: 16px; }
+  #status { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+</style>
+</head>
+<body>
+<div id="stage">
+  <canvas id="game" width="1280" height="800" aria-label="Starfall Survey: fly a survey ship between nine worlds, scan them and return home before the clock runs out"></canvas>
+
+  <div id="topbar" class="panel">
+    <span class="title">★ STARFALL SURVEY</span>
+    <span id="objective">SURVEY 6 OF 9 WORLDS, THEN RETURN HOME</span>
+    <span id="clock" class="stat">⏱ 07:00</span>
+    <span id="surveyed" class="stat">0 / 6 SURVEYED</span>
+    <span id="credits" class="stat">◈ 60 CR</span>
+    <span id="ore" class="stat">⬡ 0 ORE</span>
+    <span id="fuel-wrap"><span id="fuel-track"><span id="fuel-bar"></span></span><span id="fuel-text">FUEL 100 / 100</span></span>
+  </div>
+
+  <div id="course" class="panel hidden"></div>
+
+  <div id="log-panel" class="panel">
+    <h2>▤ DISCOVERY LOG</h2>
+    <ul id="log"></ul>
+  </div>
+
+  <div id="map-panel" class="panel">
+    <div class="map-label">GALAXY MAP</div>
+    <canvas id="minimap" width="200" height="140"></canvas>
+  </div>
+
+  <div id="hint" class="panel">
+    <b>W / ↑</b> thrust &nbsp; <b>A D / ← →</b> steer &nbsp; <b>Hold mouse</b> fly to cursor<br>
+    <b>E</b> scan &nbsp; <b>F</b> dock / harvest &nbsp; <b>R</b> refuel &nbsp; <b>G</b> rescue tow<br>
+    <b>Click a planet</b> plot a course &nbsp; <b>P</b> pause &nbsp; <b>T</b> restart
+  </div>
+
+  <div id="prompt" class="panel hidden"></div>
+
+  <div id="title-screen" class="overlay">
+    <div class="overlay-card">
+      <h1>STARFALL SURVEY</h1>
+      <p>Nine uncharted worlds orbit the Kestrel Reach. Your ship, the <b>SS Wayfinder</b>, carries one job:
+      survey <b>6 of 9 worlds</b> and bring the charts home to Starfall Station before the mission clock runs out.</p>
+      <p>Thrust burns fuel. A storm world strips it. A relic world hides a long-range scanner.
+      Ice is cheap fuel, gas is good money, and every discovery changes the next leg of the route.</p>
+      <p class="keys"><b>W / ↑</b> thrust &nbsp; <b>A D</b> steer &nbsp; <b>Hold mouse</b> fly to cursor &nbsp; <b>E</b> scan &nbsp; <b>F</b> dock &nbsp; <b>R</b> refuel &nbsp; <b>Click a planet</b> plot a course</p>
+      <p class="cta">CLICK OR PRESS ENTER TO LAUNCH</p>
+    </div>
+  </div>
+
+  <div id="pause-screen" class="overlay hidden">
+    <div class="overlay-card">
+      <h2>PAUSED</h2>
+      <p>The Wayfinder holds position. The clock is waiting, not stopped — well, actually it is stopped. Take your time.</p>
+      <p class="cta">PRESS P TO RESUME</p>
+    </div>
+  </div>
+
+  <div id="end-screen" class="overlay hidden">
+    <div class="overlay-card">
+      <h2 id="end-title">★ MISSION COMPLETE ★</h2>
+      <p id="end-stats"></p>
+      <p id="end-reason"></p>
+      <p class="cta">PRESS ENTER TO FLY AGAIN</p>
+    </div>
+  </div>
+</div>
+<p id="status" role="status" aria-live="polite"></p>
+<script type="module" src="./src/main.js"></script>
+</body>
+</html>
