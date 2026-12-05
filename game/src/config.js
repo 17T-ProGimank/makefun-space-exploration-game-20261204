@@ -1,84 +1,135 @@
-// STARFALL SURVEY — every tuning number, colour and planet in one place.
-// The canvas is a fixed 1280x720 logical area; the renderer scales it to the window,
-// and the galaxy itself is a larger world the camera moves through, so no rule below
-// depends on the screen size.
+'use strict';
+/* GLOAMREACH — Chart the Ember Tide
+   config.js — constants, palette, world table, contracts, refits. */
 
-export const FIELD = { width: 1280, height: 800 };
-
-/** The galaxy the ship flies in, in world units. */
-export const WORLD = { width: 2600, height: 1800 };
-
-/** Fixed simulation step, in seconds: 60 updates a second whatever the display's rate. */
-export const STEP = 1 / 60;
-
-export const SHIP = {
-  radius: 13,
-  thrust: 300,
-  turn: 3.4,
-  maxSpeed: 340,
-  brake: 220,
-  fuelBurn: 5.5,
-  scanRange: 150,
-  longScanRange: 250,
-  dockGap: 30,
+const PALETTE = {
+  bg: '#0A1024',
+  bgDeep: '#060A1A',
+  gold: '#D9A441',
+  goldDim: '#8A6A2A',
+  teal: '#2EC4B6',
+  cream: '#F2E8C9',
+  ember: '#E4572E',
+  emberSoft: '#F08A4B',
+  muted: '#8B93B8',
+  panel: 'rgba(10, 16, 36, 0.82)',
+  panelEdge: 'rgba(217, 164, 65, 0.45)',
 };
 
-export const MISSION = {
-  /** Seconds on the mission clock. */
-  timeLimit: 420,
-  /** Planets to survey before returning home. */
-  surveyTarget: 6,
-  startCredits: 60,
-  startFuel: 100,
-  fuelMax: 100,
+const CFG = {
+  SECTOR_W: 4200,
+  SECTOR_H: 2800,
+  SOL_SECONDS: 20,          // one sol = 20 real seconds; 24 sols ~= 8 minutes
+  MISSION_SOLS: 24,
+  THRUST_ACCEL: 175,
+  ROT_SPEED: 2.7,
+  MAX_SPEED: 345,
+  DRAG: 0.012,
+  THRUST_FUEL: 2.6,         // fuel per second of burn
+  BRAKE_FUEL: 1.0,
+  FUEL_TANK: 100,
+  FUEL_COST_PER_UNIT: 0.018,   // course-plot estimate, direct route
+  SLINGSHOT_FUEL_FACTOR: 0.6,
+  CRUISE_SPEED: 240,
+  SCAN_RANGE: 330,
+  LAND_RANGE: 170,
+  DOCK_RANGE: 190,
+  VESKARA_ATMO: 440,        // scoop radius from Veskara centre
+  VESKARA_GRAVITY_R: 980,
+  VESKARA_GRAVITY_K: 300000,
+  ASSIST_RADIUS: 560,
+  ASSIST_BOOST: 75,
+  SCOOP_RATE: 14,           // fuel per second while skimming
+  HEAT_RATE: 16,            // heat per second while skimming
+  HEAT_COOL: 9,
+  OVERHEAT: 100,
+  SAMPLE_CREDITS: 6,
+  RELIC_CREDITS: 150,
+  SCAN_CREDITS: 25,
+  ROVER_SAMPLES_PER_WORLD: 6,
+  CHART_TARGET: 6,
+  SAMPLE_TARGET: 40,
+  RELIC_TARGET: 3,
 };
 
-/** Refuel prices, in credits per 30 fuel. */
-export const REFUEL = { station: 15, iceWorld: 5 };
+/* Port Gloam depot station (not a world). */
+const PORT_GLOAM = { x: 620, y: 1400, r: 34, name: 'PORT GLOAM' };
 
-/**
- * The nine survey worlds. `at` is the hand-placed anchor; the galaxy generator jitters
- * it a little so no two seeded galaxies are laid out identically, while the map always
- * reads the same way: a spread of distinct places worth reaching.
- */
-export const PLANETS = [
-  { name: 'Veyra', resource: 'Ember Ore', value: 120, harvest: 45, radius: 46, at: [700, 420], color: '#e2703a', light: '#ffb347', dark: '#7a2f12', ring: false, kind: 'ore' },
-  { name: 'Thalassa', resource: 'Glacial Ice', value: 90, harvest: 60, radius: 40, at: [1150, 300], color: '#7fd4ff', light: '#e8f7ff', dark: '#2a5d80', ring: false, kind: 'ice' },
-  { name: 'Nyxara', resource: 'Ancient Relics', value: 220, harvest: 30, radius: 38, at: [1750, 380], color: '#b78cff', light: '#e6d6ff', dark: '#4a2a80', ring: false, kind: 'relic' },
-  { name: 'Solmire', resource: 'Storm Gas', value: 140, harvest: 70, radius: 64, at: [2150, 750], color: '#e8b64c', light: '#fff0b0', dark: '#8a5f14', ring: true, kind: 'gas' },
-  { name: 'Brindle', resource: 'Bio-signs', value: 160, harvest: 55, radius: 44, at: [2050, 1300], color: '#7ddc7a', light: '#d8ffd0', dark: '#2c5e2a', ring: false, kind: 'bio' },
-  { name: 'Cindral', resource: 'Resonant Crystal', value: 180, harvest: 40, radius: 36, at: [1500, 1450], color: '#6fe3e0', light: '#dffff8', dark: '#1f6a66', ring: true, kind: 'crystal' },
-  { name: 'Maelstrom', resource: 'Storm Gas', value: 110, harvest: 65, radius: 52, at: [950, 1500], color: '#c65b7c', light: '#ffd9e2', dark: '#5e1f33', ring: false, kind: 'storm' },
-  { name: 'Ferros', resource: 'Iron Ore', value: 100, harvest: 50, radius: 42, at: [520, 1250], color: '#b08968', light: '#e8c9a8', dark: '#5c3d22', ring: false, kind: 'ore' },
-  { name: 'Halcyon', resource: 'Bloom Algae', value: 130, harvest: 50, radius: 40, at: [1350, 900], color: '#8fb8ff', light: '#dfeaff', dark: '#2c4d80', ring: false, kind: 'bio' },
+/* The eight worlds of the Ember Tide sector. Positions are the sector's
+   canonical layout; a seed only jitters them slightly (see random.js). */
+const WORLD_DEFS = [
+  {
+    id: 'veskara', name: 'VESKARA', type: 'Ringed gas giant',
+    x: 2100, y: 1400, r: 240, color: '#D9A441', band1: '#C98F2E', band2: '#E8B95C',
+    band3: '#8A5A2A', band4: '#F2E8C9', landable: false, scoopable: true,
+    rarity: 'EMBER TIDE · UNIQUE', resource: 'Ember gas (fuel)',
+    find: 'The Ember Tide currents',
+    flavour: 'Bands of burning gold — the Tide itself. Skim the upper air to drink fuel, but mind the heat.',
+  },
+  {
+    id: 'ilyra', name: 'ILYRA', type: 'Ice world',
+    x: 950, y: 520, r: 70, color: '#A8D8E8', landColor: '#BFE3EE', landable: true,
+    rarity: 'FLORA · RARE', resource: 'Cryo-bloom spores',
+    find: 'Frostpetal colony',
+    flavour: 'Glass-blue plains. Frostpetals sing when the wind crosses them — the Guild pays well for spores.',
+  },
+  {
+    id: 'durnholt', name: 'DURNHOLT', type: 'Volcanic world',
+    x: 3350, y: 620, r: 80, color: '#E4572E', landColor: '#3A1F16', landable: true,
+    rarity: 'MINERAL · EPIC', resource: 'Obsidian glass',
+    find: 'Magma vent field',
+    flavour: 'The ground glows. Obsidian glass grows like teeth around the vents. A relic signal hums beneath the ash.',
+    relic: 'Ember Idol',
+  },
+  {
+    id: 'selmara', name: 'SELMARA', type: 'Desert world',
+    x: 3450, y: 2250, r: 75, color: '#E0B36A', landColor: '#C99A52', landable: true,
+    rarity: 'RELIC · RARE', resource: 'Dune glass',
+    find: 'Buried caravan',
+    flavour: 'A caravan swallowed by the dunes, its cargo intact. Something old ticks under the sand.',
+    relic: 'Caravan Astrolabe',
+  },
+  {
+    id: 'orvane', name: 'ORVANE', type: 'Ocean world',
+    x: 1150, y: 2350, r: 85, color: '#2E7F9E', landColor: '#123A4A', landable: true,
+    rarity: 'FAUNA · EPIC', resource: 'Abyssal pearls',
+    find: 'Lantern-whale migration',
+    flavour: 'Lantern-whales light the deep like a travelling city. Their pearls fetch a fortune at Port Gloam.',
+  },
+  {
+    id: 'pellin', name: 'PELLIN', type: 'Jungle world',
+    x: 2650, y: 420, r: 78, color: '#3FA34D', landColor: '#1E4D2A', landable: true,
+    rarity: 'FAUNA · RARE', resource: 'Canopy spores',
+    find: 'Chorus-frog groves',
+    flavour: 'The canopy never stops singing. The frogs answer in chords, and the spores drift like green snow.',
+  },
+  {
+    id: 'cindral', name: 'CINDRAL', type: 'Ash world',
+    x: 3850, y: 1500, r: 65, color: '#8B8578', landColor: '#4A463E', landable: true,
+    rarity: 'MINERAL · COMMON', resource: 'Ash iron',
+    find: 'Ashfall fields',
+    flavour: 'Grey snow that never melts. Ash iron — honest, cheap, and always in demand.',
+  },
+  {
+    id: 'halcyon', name: 'HALCYON DRIFT', type: 'Derelict / anomaly',
+    x: 950, y: 2050, r: 55, color: '#B9C4D6', landColor: '#2A2F3A', landable: true,
+    rarity: 'ANOMALY · EPIC', resource: 'Pre-Tide salvage',
+    find: 'The Halcyon wreck',
+    flavour: 'A ship older than the Guild, drifting with its lights still on. Its core is still warm.',
+    relic: 'Halcyon Core',
+  },
 ];
 
-/** Home base: the station the mission starts from and must return to. */
-export const STATION = { name: 'Starfall Station', at: [300, 900], radius: 30 };
+const CONTRACT_DEFS = [
+  { id: 'chart', name: 'Chart the sector', desc: 'Chart 6 of 8 worlds', target: CFG.CHART_TARGET, reward: 200 },
+  { id: 'relics', name: 'Relic recovery', desc: 'Recover 3 relics', target: CFG.RELIC_TARGET, reward: 300 },
+  { id: 'samples', name: 'Sample delivery', desc: 'Deliver 40 samples', target: CFG.SAMPLE_TARGET, reward: 250 },
+];
 
-export const PALETTE = {
-  space: '#05070f',
-  nebulaA: '#1b2a55',
-  nebulaB: '#3a1b4d',
-  nebulaC: '#123a3a',
-  panel: 'rgba(8, 14, 28, 0.82)',
-  panelEdge: '#2c4a6e',
-  text: '#eef3fa',
-  muted: '#93a7c4',
-  accent: '#ffd166',
-  good: '#7ddc7a',
-  warn: '#ff9d5c',
-  bad: '#ff6b6b',
-  fuel: '#4fc3f7',
-  line: '#7fd4ff',
-};
+const REFIT_DEFS = [
+  { id: 'tank', name: 'Extended tank', desc: '+40 max fuel', cost: 250 },
+  { id: 'heatsink', name: 'Heat sinks', desc: 'Halve scoop heat, cool faster', cost: 200 },
+  { id: 'scanner', name: 'Long-range scanner', desc: '2x scan range', cost: 180 },
+];
 
-export const FONT = '"Segoe UI", system-ui, -apple-system, sans-serif';
-
-/** Rank titles for the mission-complete screen, by credits earned. */
-export function rankTitle(credits) {
-  if (credits >= 900) return 'Master Surveyor';
-  if (credits >= 650) return 'Star Charted';
-  if (credits >= 400) return 'Seasoned Scout';
-  return 'Rookie Surveyor';
-}
+const ROVER_NAMES = ['MOTE', 'EMBER', 'KITE'];

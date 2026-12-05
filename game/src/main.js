@@ -1,408 +1,443 @@
-// Boot and the one loop: input is read every frame, the world advances in fixed 1/60 s
-// steps (several in a slow frame, none in a fast one), and the renderer paints what is
-// there. The game moves between title, play, paused, complete and failed screens.
-//
-// ?seed=N fixes the galaxy. ?shot=start|play|end (with &seed=N) stages that scene
-// instead of running the loop, paints it twice and sets window.__shotReady for a
-// screenshot. With no query, the game plays normally with a fresh galaxy each load.
-import { FIELD, MISSION, PALETTE, STEP, rankTitle } from './config.js';
-import { createWorld, EVENT_COMPLETE, EVENT_FAILED, EVENT_HARVEST, EVENT_RELIC, EVENT_SCAN, EVENT_STRANDED, PHASE_DONE, PHASE_FAIL, PHASE_PLAY, PHASE_TITLE, clockText } from './world.js';
-import { ACTION_CONFIRM, ACTION_DOCK, ACTION_PAUSE, ACTION_REFUEL, ACTION_RESCUE, ACTION_RESTART, ACTION_SCAN, createInput } from './input.js';
-import { createCamera, drawMinimap, drawScene, fitCamera, followCamera } from './render.js';
-import { courseEstimate, nextUnsurveyed, refuel, rescueTow, tryDock, tryScan, undock } from './scan.js';
-import { createSound } from './sound.js';
+'use strict';
+/* GLOAMREACH — main.js
+   Game loop, HUD, staged scenes (?shot=), and the synchronous self-test
+   (?selftest=1) that headless checks read from document.title / #selftest. */
 
-/** The longest frame the loop catches up on; a longer stall (a hidden tab) is dropped. */
-const MAX_FRAME = 0.25;
+const params = new URLSearchParams(location.search);
+const SEED = Math.abs(parseInt(params.get('seed') || '1', 10)) || 1;
+const SHOT = params.get('shot') || '';
+const SELFTEST = params.get('selftest') === '1';
 
-const params = new URLSearchParams(window.location.search);
-const shot = params.get('shot');
-const seedParam = Number.parseInt(params.get('seed') ?? '', 10);
-const seed = Number.isInteger(seedParam) ? seedParam : Math.floor(Math.random() * 4294967296);
+let canvas = null;
+let lastLogCount = -1;
+let lastHud = '';
 
-const canvas = document.getElementById('game');
-const ctx = canvas.getContext('2d');
-const minimap = document.getElementById('minimap');
-const world = createWorld(seed);
-const camera = createCamera();
-const sound = createSound();
+function $(id) { return document.getElementById(id); }
 
-const el = (id) => document.getElementById(id);
-const hud = {
-  fuelBar: el('fuel-bar'),
-  fuelText: el('fuel-text'),
-  credits: el('credits'),
-  ore: el('ore'),
-  clock: el('clock'),
-  surveyed: el('surveyed'),
-  objective: el('objective'),
-  log: el('log'),
-  course: el('course'),
-  prompt: el('prompt'),
-  titleScreen: el('title-screen'),
-  pauseScreen: el('pause-screen'),
-  endScreen: el('end-screen'),
-  endTitle: el('end-title'),
-  endStats: el('end-stats'),
-  endReason: el('end-reason'),
-  status: el('status'),
-};
-
-/** Convert a logical canvas point (what the mouse reports) to galaxy coordinates. */
-function screenToWorld(sx, sy) {
-  return {
-    x: camera.x + (sx - FIELD.width / 2) / camera.zoom,
-    y: camera.y + (sy - FIELD.height / 2) / camera.zoom,
-  };
+function beginGame() {
+  if (!S) return;
+  Sfx.ensure();
+  if (S.mode === 'title') {
+    S.mode = 'orbit';
+    const t = $('titleOverlay');
+    if (t) t.style.display = 'none';
+    showMessage('SS Ember Kite is yours. Click a world to plot a course — or burn straight for Veskara.');
+    Sfx.dock();
+  }
 }
 
-const input = createInput(canvas, screenToWorld);
+/* ---- HUD ---- */
 
-/** Size the canvas to the window while keeping the 1280x800 logical field intact. */
-function resize() {
-  const scale = Math.min(window.innerWidth / FIELD.width, window.innerHeight / FIELD.height);
-  canvas.style.width = `${Math.floor(FIELD.width * scale)}px`;
-  canvas.style.height = `${Math.floor(FIELD.height * scale)}px`;
-}
-window.addEventListener('resize', resize);
-resize();
-
-function showOverlay(which) {
-  hud.titleScreen.classList.toggle('hidden', which !== 'title');
-  hud.pauseScreen.classList.toggle('hidden', which !== 'pause');
-  hud.endScreen.classList.toggle('hidden', which !== 'end');
+function bar(el, frac, color) {
+  if (!el) return;
+  el.style.width = Math.max(0, Math.min(100, frac * 100)) + '%';
+  el.style.background = color;
 }
 
-function announce(message) {
-  hud.status.textContent = message;
-}
-
-/** Refresh every HUD number, the log and the contextual prompt from the world state. */
 function updateHud() {
-  const state = world.state;
-  const timeLeft = Math.max(0, MISSION.timeLimit - state.elapsed);
-  const minutes = Math.floor(timeLeft / 60);
-  const seconds = Math.floor(timeLeft % 60);
-  hud.clock.textContent = `⏱ ${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
-  hud.clock.classList.toggle('danger', timeLeft < 60);
-  hud.surveyed.textContent = `${state.surveyed} / ${MISSION.surveyTarget} SURVEYED`;
-  hud.credits.textContent = `◈ ${state.credits} CR`;
-  hud.ore.textContent = `⬡ ${state.ore} ORE`;
-  const fuelPercent = Math.round((state.fuel / MISSION.fuelMax) * 100);
-  hud.fuelBar.style.width = `${fuelPercent}%`;
-  hud.fuelBar.classList.toggle('low', state.fuel < 25);
-  hud.fuelText.textContent = `FUEL ${Math.round(state.fuel)} / ${MISSION.fuelMax}`;
-  hud.objective.textContent =
-    state.surveyed >= MISSION.surveyTarget
-      ? 'SURVEY COMPLETE — RETURN TO STARFALL STATION'
-      : `SURVEY ${MISSION.surveyTarget} OF 9 WORLDS, THEN RETURN HOME — ${state.surveyed} DONE`;
+  if (!S) return;
+  const sh = S.ship;
+  const key = [Math.round(sh.fuel), Math.round(sh.hull), Math.round(sh.heat),
+    S.credits, S.samples, S.relics.length, Math.floor(S.sol),
+    S.mode, S.docked, S.paused].join('|');
+  updatePrompt();
+  if (key === lastHud && S._logCount === lastLogCount) return;
+  lastHud = key;
 
-  const recent = state.log.slice(-6);
-  hud.log.innerHTML = recent
-    .map((entry) => `<li class="log-${entry.kind}"><span class="log-time">${entry.time}</span> ${entry.text}</li>`)
-    .join('');
+  bar($('fuelBar'), sh.fuel / sh.maxFuel, sh.fuel < 25 ? PALETTE.ember : PALETTE.gold);
+  bar($('hullBar'), sh.hull / 100, sh.hull < 30 ? PALETTE.ember : PALETTE.teal);
+  bar($('heatBar'), sh.heat / 130, sh.heat >= CFG.OVERHEAT ? PALETTE.ember : PALETTE.emberSoft);
+  const set = (id, v) => { const e = $(id); if (e) e.textContent = v; };
+  set('fuelText', Math.round(sh.fuel) + ' / ' + sh.maxFuel);
+  set('hullText', Math.round(sh.hull) + '%');
+  set('heatText', Math.round(sh.heat) + '°');
+  set('creditsText', S.credits + ' cr');
+  set('solText', Math.min(CFG.MISSION_SOLS, Math.floor(S.sol)) + ' / ' + CFG.MISSION_SOLS);
+  set('samplesText', S.samples + ' / 40');
+  set('relicsText', S.relics.length + ' / 3');
+  set('chartText', chartedCount() + ' / 8');
+  const clockFrac = Math.min(1, (S.sol - 1) / (CFG.MISSION_SOLS - 1));
+  bar($('solBar'), clockFrac, PALETTE.teal);
 
-  if (state.course !== null) {
-    const estimate = courseEstimate(world, state.course);
-    hud.course.innerHTML =
-      `<strong>COURSE → ${state.course.name.toUpperCase()}</strong> · ${state.course.resource} · ` +
-      `ETA ${estimate.eta}s · fuel ≈ ${estimate.fuel} · ${estimate.distance.toLocaleString('en-US')} units`;
-    hud.course.classList.remove('hidden');
-  } else {
-    hud.course.classList.add('hidden');
-  }
-
-  let prompt = '';
-  if (state.phase !== PHASE_PLAY || state.paused) {
-    prompt = '';
-  } else {
-    const dockable = world.dockablePlanet();
-    const scannable = world.scannablePlanet();
-    if (state.docked !== null) {
-    prompt = state.docked.harvested
-      ? 'F — UNDOCK · R — REFUEL' + (state.docked.kind === 'ice' ? ' (CHEAP ICE FUEL)' : '')
-      : `HARVESTING ${state.docked.resource.toUpperCase()}… · F — UNDOCK`;
-  } else if (dockable !== null) {
-    prompt = `F — DOCK AT ${dockable.name.toUpperCase()}`;
-  } else if (scannable !== null) {
-    prompt = scannable.surveyed
-      ? `E — SCAN ${scannable.name.toUpperCase()} (ALREADY SURVEYED — FLY CLOSER TO DOCK)`
-      : `E — SCAN ${scannable.name.toUpperCase()} · ${scannable.resource.toUpperCase()}`;
-  } else if (world.distanceToStation() < 120 && state.fuel < MISSION.fuelMax) {
-    prompt = 'R — REFUEL AT STARFALL STATION (15 CR / 30 FUEL)';
-  } else if (state.stranded) {
-    prompt = 'OUT OF FUEL — G — RESCUE TOW (40 CR)';
-  }
-  }
-  hud.prompt.textContent = prompt;
-  hud.prompt.classList.toggle('hidden', prompt === '');
-  drawMinimap(minimap, state);
-}
-
-/** Fill the end screen with the mission tally and show it. */
-function showEndScreen(won) {
-  const state = world.state;
-  const timeLeft = Math.max(0, Math.round(MISSION.timeLimit - state.elapsed));
-  if (won) {
-    hud.endTitle.textContent = '★ MISSION COMPLETE ★';
-    hud.endTitle.className = 'win';
-    hud.endReason.textContent = `Rank: ${rankTitle(state.credits)} — the survey board is yours.`;
-  } else {
-    hud.endTitle.textContent = '✕ MISSION FAILED';
-    hud.endTitle.className = 'lose';
-    hud.endReason.textContent = state.failReason;
-  }
-  hud.endStats.innerHTML =
-    `Worlds surveyed <strong>${state.surveyed} / 9</strong> · ` +
-    `Credits earned <strong>${state.credits}</strong> · ` +
-    `Ore hauled <strong>${state.ore}</strong> · ` +
-    `Time ${won ? 'to spare' : 'used'} <strong>${clockText(won ? timeLeft : state.elapsed)}</strong>`;
-  showOverlay('end');
-  announce(won ? 'Mission complete.' : `Mission failed. ${state.failReason}`);
-}
-
-/** Start a fresh mission from the title or end screen. */
-function startMission() {
-  world.reset();
-  const state = world.state;
-  state.phase = PHASE_PLAY;
-  followCamera(camera, state.ship);
-  state.addLog('MISSION BRIEFING — Survey 6 of 9 worlds, then return to Starfall Station.', 'info');
-  state.addLog('Fuel is life: thrust burns it. Refuel at the station (15 cr) or on Thalassa ice (5 cr).', 'info');
-  state.addLog('Click a planet to plot a course. Press E to scan in range, F to dock and harvest.', 'info');
-  showOverlay(null);
-  updateHud();
-  announce('Playing. Survey 6 worlds and return home before the clock runs out.');
-}
-
-function handleActions() {
-  const state = world.state;
-  const actions = input.takeActions();
-  if (actions !== 0) sound.unlock();
-  if (actions & ACTION_CONFIRM) {
-    if (state.phase === PHASE_TITLE || state.phase === PHASE_DONE || state.phase === PHASE_FAIL) startMission();
-    return;
-  }
-  if (actions & ACTION_RESTART) {
-    if (state.phase === PHASE_PLAY || state.phase === PHASE_DONE || state.phase === PHASE_FAIL) startMission();
-    return;
-  }
-  if (state.phase !== PHASE_PLAY) return;
-  if (actions & ACTION_PAUSE) {
-    if (state.paused) {
-      state.paused = false;
-      showOverlay(null);
-      announce('Playing.');
-    } else {
-      state.paused = true;
-      showOverlay('pause');
-      announce('Paused.');
-    }
-    return;
-  }
-  if (state.paused) return;
-  if (actions & ACTION_SCAN) {
-    const result = tryScan(world);
-    if (result !== null) {
-      sound.scanPing();
-      if (!result.already) sound.discoveryChime();
-    }
-  }
-  if (actions & ACTION_DOCK) {
-    if (state.docked !== null) {
-      undock(world);
-      sound.dockClunk();
-    } else {
-      const result = tryDock(world);
-      if (result !== null) sound.dockClunk();
-    }
-  }
-  if (actions & ACTION_REFUEL) refuel(world);
-  if (actions & ACTION_RESCUE) rescueTow(world);
-}
-
-/** Click a planet to plot a course to it; click empty space to clear the course. */
-function handleClick() {
-  const state = world.state;
-  const point = input.takeClick();
-  if (point === null || state.phase !== PHASE_PLAY || state.paused) return;
-  sound.unlock();
-  let best = null;
-  let bestDistance = Infinity;
-  for (const planet of state.galaxy.planets) {
-    const d = Math.hypot(point.x - planet.x, point.y - planet.y);
-    if (d < planet.radius + 24 && d < bestDistance) {
-      bestDistance = d;
-      best = planet;
-    }
-  }
-  if (best !== null) {
-    state.course = best;
-    const estimate = courseEstimate(world, best);
-    state.addLog(`Course plotted to ${best.name} — ETA ${estimate.eta}s, fuel ≈ ${estimate.fuel}.`, 'info');
-    sound.scanPing();
-  } else {
-    state.course = null;
-  }
-  updateHud();
-}
-
-/** Steer toward the mouse while it is held: the ship turns, then thrusts. */
-function mouseSteering(controls) {
-  if (!input.mouse.down || world.state.phase !== PHASE_PLAY) return controls;
-  const target = screenToWorld(input.mouse.x, input.mouse.y);
-  const ship = world.state.ship;
-  const wanted = Math.atan2(target.y - ship.y, target.x - ship.x);
-  let diff = wanted - ship.angle;
-  while (diff > Math.PI) diff -= Math.PI * 2;
-  while (diff < -Math.PI) diff += Math.PI * 2;
-  return { thrust: 1, turn: Math.max(-1, Math.min(1, diff * 2.5)), brake: false };
-}
-
-function stepWorld() {
-  const state = world.state;
-  if (state.phase !== PHASE_PLAY || state.paused) return;
-  let controls = input.controls();
-  if (state.docked !== null) controls = { thrust: 0, turn: 0, brake: false };
-  else controls = mouseSteering(controls);
-  const events = world.step(STEP, controls);
-  state.ship.thrusting = controls.thrust > 0 && state.fuel > 0;
-  sound.setThrust(state.ship.thrusting);
-  if (events & EVENT_SCAN) sound.discoveryChime();
-  if (events & EVENT_HARVEST) sound.discoveryChime();
-  if (events & EVENT_RELIC) announce('Long-range scan unlocked.');
-  if (events & EVENT_STRANDED) sound.alarm();
-  if (events & EVENT_COMPLETE) showEndScreen(true);
-  else if (events & EVENT_FAILED) {
-    sound.alarm();
-    showEndScreen(false);
-  }
-  // Expire scan-ring effects after their life, even while paused.
-  for (let i = state.effects.length - 1; i >= 0; i -= 1) {
-    if (state.effects[i].age > 1.2) state.effects.splice(i, 1);
-  }
-}
-
-function runGame() {
-  let last = performance.now();
-  let accumulator = 0;
-  let time = 0;
-  showOverlay('title');
-  updateHud();
-  announce('Starfall Survey. Press Enter or click to start.');
-
-  function frame(now) {
-    requestAnimationFrame(frame);
-    const dt = Math.min((now - last) / 1000, MAX_FRAME);
-    last = now;
-    time += dt;
-    handleActions();
-    handleClick();
-    if (world.state.phase === PHASE_TITLE) {
-      fitCamera(camera);
-    } else if (world.state.phase === PHASE_PLAY && !world.state.paused) {
-      followCamera(camera, world.state.ship);
-    }
-    if (world.state.phase === PHASE_PLAY || world.state.phase === PHASE_TITLE) {
-      accumulator += dt;
-      while (accumulator >= STEP && world.state.phase === PHASE_PLAY) {
-        stepWorld();
-        accumulator -= STEP;
+  /* Discovery log. */
+  if (S._logCount !== lastLogCount) {
+    lastLogCount = S._logCount;
+    const list = $('logList');
+    if (list) {
+      list.innerHTML = '';
+      for (const entry of S.log.slice(0, 8)) {
+        const div = document.createElement('div');
+        div.className = 'log-entry log-' + entry.kind;
+        div.textContent = 'SOL ' + entry.sol + ' — ' + entry.text;
+        list.appendChild(div);
       }
-      if (world.state.phase === PHASE_TITLE) accumulator = 0;
-    } else {
-      accumulator = 0;
     }
-    drawScene(ctx, world.state, camera, time, dt);
-    updateHud();
-  }
-
-  document.addEventListener('visibilitychange', () => {
-    if (document.hidden && world.state.phase === PHASE_PLAY && !world.state.paused) {
-      world.state.paused = true;
-      showOverlay('pause');
-      announce('Paused.');
+    /* Contracts + codex. */
+    const cl = $('contractList');
+    if (cl) {
+      cl.innerHTML = '';
+      for (const c of S.contracts) {
+        const div = document.createElement('div');
+        div.className = 'contract' + (c.done ? ' done' : '');
+        div.textContent = (c.done ? '✓ ' : '○ ') + c.name + ' — ' + c.progress + '/' + c.target +
+          '  ·  ' + c.reward + ' cr';
+        cl.appendChild(div);
+      }
     }
-  });
-  canvas.addEventListener('mousedown', () => {
-    if (world.state.phase === PHASE_TITLE) startMission();
-  });
-  requestAnimationFrame(frame);
-}
-
-// ---- Screenshot scenes: deterministic staged states, painted twice. ----
-
-function stageShot(name) {
-  world.reset();
-  const state = world.state;
-  state.phase = PHASE_PLAY;
-  fitCamera(camera);
-  if (name === 'play') {
-    const [veyra, thalassa, nyxara, solmire, brindle] = state.galaxy.planets;
-    veyra.surveyed = true;
-    thalassa.surveyed = true;
-    nyxara.surveyed = true;
-    state.surveyed = 3;
-    state.credits = 214;
-    state.ore = 105;
-    state.fuel = 62;
-    state.elapsed = 192;
-    state.longRange = true;
-    state.ship.x = 1980;
-    state.ship.y = 640;
-    state.ship.angle = Math.atan2(solmire.y - 640, solmire.x - 1980);
-    state.ship.vx = 150;
-    state.ship.vy = 60;
-    state.ship.thrusting = true;
-    state.course = brindle;
-    state.effects.push({ kind: 'scan', x: solmire.x, y: solmire.y, radius: solmire.radius, age: 0.35 });
-    state.addLog('Surveyed Veyra: Ember Ore — worth 120 credits. (1/6 worlds)', 'good');
-    state.addLog('Surveyed Thalassa: Glacial Ice — worth 90 credits. (2/6 worlds)', 'good');
-    state.addLog('Relic array decoded on Nyxara — long-range scan unlocked (range 250).', 'good');
-    state.addLog('Course plotted to Brindle — ETA 4s, fuel ≈ 15.', 'info');
-    state.addLog('Scanning Solmire… storm gas signature resolving.', 'info');
-  } else if (name === 'end') {
-    const [veyra, thalassa, nyxara, solmire, brindle, cindral] = state.galaxy.planets;
-    for (const planet of [veyra, thalassa, nyxara, solmire, brindle, cindral]) planet.surveyed = true;
-    state.surveyed = 6;
-    state.credits = 742;
-    state.ore = 320;
-    state.fuel = 41;
-    state.elapsed = 301;
-    state.longRange = true;
-    state.ship.x = state.galaxy.station.x + 70;
-    state.ship.y = state.galaxy.station.y;
-    state.ship.angle = -Math.PI / 2;
-    state.phase = PHASE_DONE;
-    state.complete = true;
-    state.addLog('Surveyed Cindral: Resonant Crystal — worth 180 credits. (6/6 worlds)', 'good');
-    state.addLog('Survey complete — 6 worlds charted. Welcome home, Surveyor.', 'good');
-    showEndScreen(true);
-  } else {
-    state.addLog('MISSION BRIEFING — Survey 6 of 9 worlds, then return to Starfall Station.', 'info');
-    state.addLog('Fuel is life: thrust burns it. Refuel at the station (15 cr) or on Thalassa ice (5 cr).', 'info');
-    state.addLog('Click a planet to plot a course. Press E to scan in range, F to dock and harvest.', 'info');
-    state.addLog('Next target: Veyra — Ember Ore. Hold W or the mouse to thrust.', 'info');
+    const cx = $('codexList');
+    if (cx) {
+      cx.innerHTML = '';
+      const rows = [
+        ['Chart', chartedCount() + ' / 8 worlds'],
+        ['Relics', S.relics.length + ' / 3 — ' + (S.relics.join(', ') || 'none yet')],
+        ['Samples', S.samples + ' / 40'],
+        ['Signals', S.worlds.filter((w) => w.scanned && w.relic && !w.relicTaken).length + ' relic signal(s) open'],
+        ['Refits', Object.keys(S.refits).filter((k) => S.refits[k]).map((k) => REFIT_DEFS.find((r) => r.id === k).name).join(', ') || 'none fitted'],
+      ];
+      for (const [k, v] of rows) {
+        const div = document.createElement('div');
+        div.className = 'codex-row';
+        div.innerHTML = '<b>' + k + '</b> ' + v;
+        cx.appendChild(div);
+      }
+    }
   }
-  updateHud();
 }
 
-function runShot(name) {
-  // The title screen is the default HTML state; a staged shot is already in play,
-  // so hide every overlay first — the end scene re-opens its own below.
-  showOverlay(null);
-  stageShot(name);
-  let painted = 0;
-  function paint() {
-    // A fixed scene time keeps the staged frame identical on every paint.
-    drawScene(ctx, world.state, camera, 2.5, 0);
+function updatePrompt() {
+  const prompt = $('prompt');
+  if (!prompt || !S) return;
+  let text = '';
+  if (S.mode === 'title') text = 'Press ENTER or click BEGIN EXPEDITION';
+  else if (S.paused) text = 'PAUSED — press P to resume';
+  else if (S.mode === 'rover') {
+    const r = S.rover;
+    const near = r ? r.sites.samples.find((n) => !n.taken && Math.abs(n.x - r.x) <= 52) : null;
+    text = near
+      ? (near.kind === 'relic' ? '◆ RELIC HERE — press S to recover the ' + r.world.relic : 'SAMPLE IN REACH — press S to collect')
+      : 'A/D drive · W hop · S collect · Q lift off';
+  } else if (S.mode === 'orbit') {
+    if (S.docked) text = 'Docked at Port Gloam — refuel, refit, or file the chart';
+    else if (S.scooping) text = 'SKIMMING VESKARA — fuel rising, heat rising. Pull out before 100°!';
+    else {
+      const wScan = scanTarget();
+      const wLand = nearestWorld(S.ship.x, S.ship.y, CFG.LAND_RANGE);
+      const dPort = dist(S.ship.x, S.ship.y, PORT_GLOAM.x, PORT_GLOAM.y);
+      if (dPort < CFG.DOCK_RANGE) text = 'E — DOCK AT PORT GLOAM';
+      else if (wLand && wLand.landable) text = 'L — LANDFALL ON ' + wLand.name + '  ·  E — SCAN ' + wLand.name;
+      else if (wScan && !wScan.scanned) text = 'E — SCAN ' + wScan.name + ' (' + wScan.type + ')';
+      else if (wScan) text = wScan.name + ' charted — ' + wScan.rarity + ' · click another world to plot a course';
+      else if (S.plot) {
+        const w = worldById(S.plot.targetId);
+        text = 'COURSE → ' + (w ? w.name : '?') + ' · ETA ' + fmtTime(S.plot.eta) +
+          ' · FUEL ~' + S.plot.fuel + (S.plot.slingshot ? ' · SLINGSHOT −40% fuel via Veskara' : ' · direct burn');
+      } else text = 'W thrust · A/D steer · S brake · click a world to plot a course · E scan in range';
+    }
+  }
+  if (S.messageT > 0 && S.message) text = S.message;
+  prompt.textContent = text;
+}
+
+/* ---- overlays ---- */
+
+function showDepot() {
+  const d = $('depotOverlay');
+  if (!d) return;
+  d.style.display = 'flex';
+  const missing = Math.max(0, Math.round(S.ship.maxFuel - S.ship.fuel));
+  const cost = Math.ceil(missing * 0.6);
+  const set = (id, v) => { const e = $(id); if (e) e.textContent = v; };
+  set('depotFuel', 'Tank ' + Math.round(S.ship.fuel) + ' / ' + S.ship.maxFuel + ' — refuel ' + missing + ' units: ' + cost + ' cr');
+  set('depotCredits', S.credits + ' cr');
+  set('depotChart', 'Chart: ' + chartedCount() + ' / 8 worlds · Relics ' + S.relics.length + ' / 3 · Samples ' + S.samples + ' / 40');
+  for (const def of REFIT_DEFS) {
+    const b = $('refit-' + def.id);
+    if (b) {
+      b.textContent = (S.refits[def.id] ? '✓ FITTED — ' : 'BUY — ') + def.name + ' · ' + def.desc + ' · ' + def.cost + ' cr';
+      b.disabled = S.refits[def.id];
+    }
+  }
+  const fb = $('fileChartBtn');
+  if (fb) fb.textContent = chartedCount() >= CFG.CHART_TARGET
+    ? 'FILE THE CHART — ' + chartedCount() + '/8 worlds (complete)'
+    : 'FILE THE CHART — ' + chartedCount() + '/8 worlds (partial — lesser ending)';
+}
+
+function hideDepot() {
+  const d = $('depotOverlay');
+  if (d) d.style.display = 'none';
+}
+
+function rankTitle(e) {
+  if (e.kind === 'complete') {
+    if (e.charted === 8 && e.relics.length === 3) return 'MASTER CARTOGRAPHER OF THE TIDE';
+    if (e.relics.length === 3) return 'RELIC HUNTER FIRST CLASS';
+    return 'GUILD CHARTER — FULL SURVEY';
+  }
+  if (e.kind === 'partial') return 'JOURNEYMAN SURVEYOR';
+  if (e.kind === 'clock') return 'THE TIDE MOVES ON WITHOUT YOU';
+  return 'LOST TO THE EMBER TIDE';
+}
+
+function showEnd() {
+  const ov = $('endOverlay');
+  if (!ov || !S.ending) return;
+  const e = S.ending;
+  const set = (id, v) => { const el = $(id); if (el) el.textContent = v; };
+  set('endTitle', e.kind === 'complete' ? 'CHART FILED — MISSION COMPLETE'
+    : e.kind === 'partial' ? 'CHART FILED — PARTIAL SURVEY'
+    : 'MISSION FAILED');
+  set('endRank', rankTitle(e));
+  set('endDetail', e.detail);
+  set('endChart', e.charted + ' / 8 worlds charted');
+  set('endRelics', e.relics.length + ' / 3 relics — ' + (e.relics.join(', ') || 'none recovered'));
+  set('endSamples', e.samples + ' samples delivered');
+  set('endCredits', e.credits + ' cr' + (e.contractBonus ? ' (incl. ' + e.contractBonus + ' cr contract bonus)' : ''));
+  set('endSols', 'Filed on Sol ' + e.solsUsed + ' of 24');
+  const contracts = S.contracts.map((c) => (c.done ? '✓ ' : '○ ') + c.name + ' ' + c.progress + '/' + c.target).join('   ·   ');
+  set('endContracts', contracts);
+  ov.style.display = 'flex';
+}
+
+/* ---- staged scenes (?shot=) ---- */
+
+function setupShot(shot) {
+  /* The title overlay is visible by default in the HTML; only the title
+     scene (and a plain load) keeps it. */
+  const t = $('titleOverlay');
+  if (t) t.style.display = (shot === 'start' || shot === '') ? 'flex' : 'none';
+  if (shot === 'start') {
+    S.mode = 'title';
+    S.frozen = true;
+    return;
+  }
+  if (shot === 'play') {
+    S.mode = 'orbit';
+    S.frozen = true;
+    S.time = (7.4 - 1) * CFG.SOL_SECONDS;
+    S.sol = 7.4;
+    S.ship.x = 1680; S.ship.y = 980;
+    S.ship.vx = 165; S.ship.vy = 55; S.ship.angle = 0.32;
+    S.ship.fuel = 62; S.ship.hull = 88; S.ship.heat = 34;
+    S.credits = 340; S.samples = 12;
+    for (const id of ['ilyra', 'pellin', 'orvane']) {
+      const w = worldById(id);
+      w.scanned = true; w.charted = true;
+    }
+    S.cam.x = S.ship.x; S.cam.y = S.ship.y;
+    plotCourse(worldById('selmara'));
+    addLog('CHARTED ORVANE — Ocean world · FAUNA · EPIC · Lantern-whale migration (Abyssal pearls). +25 cr survey fee.', 'scan');
+    addLog('CHARTED PELLIN — Jungle world · FAUNA · RARE · Chorus-frog groves (Canopy spores). +25 cr survey fee.', 'scan');
+    addLog('CHARTED ILYRA — Ice world · FLORA · RARE · Frostpetal colony (Cryo-bloom spores). +25 cr survey fee.', 'scan');
+    addLog('GRAVITY ASSIST — Veskara flings the Kite onward. Free velocity, heat rising.', 'assist');
+    updateContracts();
+    return;
+  }
+  if (shot === 'rover') {
+    S.mode = 'rover';
+    S.frozen = true;
+    S.time = (11.2 - 1) * CFG.SOL_SECONDS;
+    S.sol = 11.2;
+    S.credits = 412; S.samples = 14;
+    const w = worldById('pellin');
+    w.scanned = true; w.charted = true;
+    const phase = terrainPhase(S.seed, w.id);
+    const sites = generateRoverSites(S.seed, w.id, false);
+    sites.samples[0].taken = true;
+    sites.samples[1].taken = true;
+    S.rover = {
+      worldId: w.id, world: w, x: 640, vx: 40,
+      y: terrainHeight(phase, 640), vy: 0, onGround: true,
+      phase, sites, collected: 2,
+    };
+    S.cam.x = 640 * 0.55 + 640; S.cam.y = S.rover.y;
+    addLog('PLANETFALL — rover down on PELLIN. Jungle world. Collect samples (S), mind the vents.', 'land');
+    addLog('Sample secured on PELLIN — Canopy spores (+6 cr, 14/40).', 'sample');
+    addLog('CHARTED PELLIN — Jungle world · FAUNA · RARE · Chorus-frog groves (Canopy spores). +25 cr survey fee.', 'scan');
+    updateContracts();
+    return;
+  }
+  if (shot === 'end') {
+    S.mode = 'end';
+    S.frozen = true;
+    S.time = (17.6 - 1) * CFG.SOL_SECONDS;
+    S.sol = 17.6;
+    for (const w of S.worlds) { w.scanned = true; w.charted = true; }
+    S.relics = ['Ember Idol', 'Caravan Astrolabe', 'Halcyon Core'];
+    S.samples = 47;
+    S.credits = 990;
+    updateContracts();
+    payContracts();
+    S.ending = {
+      kind: 'complete',
+      detail: 'Chart filed at Port Gloam with 8 of 8 worlds charted.',
+      charted: 8, relics: S.relics.slice(), samples: 47,
+      credits: S.credits, contractBonus: 750, solsUsed: 17,
+    };
+    addLog('RELIC RECOVERED — the Halcyon Core of HALCYON DRIFT! +150 cr. The Guild will want this.', 'relic');
+    addLog('CHART FILED — 8/8 worlds, 3/3 relics, 47 samples. The Guild stamps it GLOAMREACH COMPLETE.', 'win');
+    showEnd();
+    return;
+  }
+  /* No shot: title screen. */
+  S.mode = 'title';
+}
+
+/* ---- self-test (?selftest=1) ---- */
+
+function runSelfTest() {
+  const results = [];
+  function check(name, fn) {
+    try {
+      const ok = fn();
+      results.push([name, !!ok, ok ? '' : 'returned false']);
+    } catch (e) {
+      results.push([name, false, String(e && e.message || e)]);
+    }
+  }
+  const noInput = { thrust: false, left: false, right: false, brake: false, up: false };
+
+  check('fly', () => {
+    const saved = S; S = newGame(1); S.mode = 'orbit';
+    const x0 = S.ship.x, f0 = S.ship.fuel;
+    S.ship.angle = 0;
+    updateGame(2, { thrust: true, left: false, right: false, brake: false, up: false });
+    const ok = S.ship.x > x0 + 10 && S.ship.fuel < f0;
+    S = saved; return ok;
+  });
+
+  check('scan', () => {
+    const saved = S; S = newGame(1); S.mode = 'orbit';
+    const w = worldById('ilyra');
+    S.ship.x = w.x + w.r + 60; S.ship.y = w.y;
+    const ok = tryScan() && w.charted && chartedCount() === 1;
+    S = saved; return ok;
+  });
+
+  check('dock-harvest', () => {
+    const saved = S; S = newGame(1); S.mode = 'orbit';
+    S.credits = 500; S.ship.fuel = 20;
+    S.ship.x = PORT_GLOAM.x + 60; S.ship.y = PORT_GLOAM.y;
+    const docked = tryDock();
+    const refuelled = docked && refuelAtDepot();
+    const ok = docked && refuelled && S.ship.fuel >= S.ship.maxFuel - 0.5 && S.docked;
+    S = saved; return ok;
+  });
+
+  check('rover-land-sample', () => {
+    const saved = S; S = newGame(1); S.mode = 'orbit';
+    const w = worldById('pellin');
+    S.ship.x = w.x + w.r + 40; S.ship.y = w.y;
+    const landed = tryLand();
+    let sampled = false;
+    if (landed && S.rover) {
+      const node = S.rover.sites.samples[0];
+      S.rover.x = node.x;
+      sampled = collectSample();
+    }
+    const ok = landed && S.mode === 'rover' && sampled && S.samples === 1;
+    S = saved; return ok;
+  });
+
+  check('scoop-refuel', () => {
+    const saved = S; S = newGame(1); S.mode = 'orbit';
+    const vk = veskara();
+    S.ship.x = vk.x + 350; S.ship.y = vk.y;
+    S.ship.vx = 0; S.ship.vy = 0; S.ship.fuel = 30;
+    updateGame(2, noInput);
+    const ok = S.ship.fuel > 30 && S.ship.heat > 0 && S.scooping;
+    S = saved; return ok;
+  });
+
+  check('complete-mission', () => {
+    const saved = S; S = newGame(1); S.mode = 'orbit';
+    S.credits = 1000;
+    for (const id of ['ilyra', 'durnholt', 'selmara', 'orvane', 'pellin', 'cindral']) {
+      const w = worldById(id);
+      S.ship.x = w.x + w.r + 60; S.ship.y = w.y;
+      tryScan();
+    }
+    S.ship.x = PORT_GLOAM.x + 60; S.ship.y = PORT_GLOAM.y;
+    tryDock();
+    fileChartAtDepot();
+    const ok = S.mode === 'end' && S.ending && S.ending.kind === 'complete' && S.ending.charted === 6;
+    S = saved; return ok;
+  });
+
+  check('clock-expiry', () => {
+    const saved = S; S = newGame(1); S.mode = 'orbit';
+    S.time = CFG.MISSION_SOLS * CFG.SOL_SECONDS - 0.05;
+    updateGame(0.2, noInput);
+    const ok = S.mode === 'failed' && S.ending && S.ending.kind === 'clock';
+    S = saved; return ok;
+  });
+
+  const passed = results.filter((r) => r[1]).length;
+  const failed = results.filter((r) => !r[1]).map((r) => r[0] + (r[2] ? ' (' + r[2] + ')' : ''));
+  const text = failed.length === 0
+    ? 'SELFTEST PASS ' + passed + '/' + results.length
+    : 'SELFTEST FAIL: ' + failed.join(', ');
+  document.title = text;
+  const el = $('selftest');
+  if (el) el.textContent = text;
+  return text;
+}
+
+/* ---- boot ---- */
+
+function boot() {
+  canvas = $('game');
+  const c = canvas.getContext('2d');
+  S = newGame(SEED);
+  if (SELFTEST) {
+    runSelfTest();
+    /* The self-test's throwaway states may have opened overlays; reset them. */
+    hideDepot();
+    const eo = $('endOverlay');
+    if (eo) eo.style.display = 'none';
+  }
+  /* Fresh display state after the self-test's throwaway states. */
+  S = newGame(SEED);
+  setupShot(SHOT);
+  initInput(canvas);
+
+  const beginBtn = $('beginBtn');
+  if (beginBtn) beginBtn.addEventListener('click', () => { beginGame(); });
+  const refuelBtn = $('refuelBtn');
+  if (refuelBtn) refuelBtn.addEventListener('click', () => { if (refuelAtDepot()) showDepot(); });
+  for (const def of REFIT_DEFS) {
+    const b = $('refit-' + def.id);
+    if (b) b.addEventListener('click', () => { if (buyRefit(def.id)) showDepot(); });
+  }
+  const fileBtn = $('fileChartBtn');
+  if (fileBtn) fileBtn.addEventListener('click', () => { fileChartAtDepot(); });
+  const undockBtn = $('undockBtn');
+  if (undockBtn) undockBtn.addEventListener('click', () => { undock(); });
+  const againBtn = $('playAgainBtn');
+  if (againBtn) againBtn.addEventListener('click', () => { location.search = '?seed=' + SEED; });
+
+  let last = performance.now();
+  function loop(now) {
+    const dt = Math.min(0.05, (now - last) / 1000);
+    last = now;
+    if (!S.frozen) S.animT += dt * 0.2; /* keep twinkle alive even when paused */
+    if ((S.mode === 'orbit' || S.mode === 'rover') && !S.paused && !S.frozen) {
+      updateGame(dt, readInput());
+    }
+    draw(c);
     updateHud();
-    painted += 1;
-    if (painted < 2) requestAnimationFrame(paint);
-    else window.__shotReady = true;
+    /* Show the end overlay the moment a live game ends. */
+    if ((S.mode === 'end' || S.mode === 'failed') && S.ending) {
+      const ov = $('endOverlay');
+      if (ov && ov.style.display !== 'flex') showEnd();
+    }
+    requestAnimationFrame(loop);
   }
-  requestAnimationFrame(paint);
+  requestAnimationFrame(loop);
 }
 
-if (shot) runShot(shot);
-else runGame();
+if (document.readyState === 'loading') {
+  document.addEventListener('DOMContentLoaded', boot);
+} else {
+  boot();
+}

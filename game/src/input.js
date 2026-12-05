@@ -1,91 +1,112 @@
-// Keyboard and mouse: what the player is doing right now, as plain data the loop reads.
-// Clicking a planet plots a course to it; the loop turns that into a guidance line with
-// an ETA and a fuel estimate, so the click is the route decision.
-import { FIELD } from './config.js';
+'use strict';
+/* GLOAMREACH — input.js
+   Keyboard + mouse. Click a world to plot a course (ETA + fuel estimate,
+   with a slingshot read-out when the route bends past Veskara). */
 
-export const ACTION_SCAN = 1;
-export const ACTION_DOCK = 2;
-export const ACTION_REFUEL = 4;
-export const ACTION_PAUSE = 8;
-export const ACTION_RESTART = 16;
-export const ACTION_CONFIRM = 32;
-export const ACTION_RESCUE = 64;
+const keys = {};
+let mouse = { x: 0, y: 0 };
 
-export function createInput(canvas, toWorld) {
-  const keys = new Set();
-  const actions = { bits: 0 };
-  const mouse = { x: FIELD.width / 2, y: FIELD.height / 2, down: false, clicked: false, clickX: 0, clickY: 0 };
+function readInput() {
+  return {
+    thrust: !!(keys['KeyW'] || keys['ArrowUp']),
+    left: !!(keys['KeyA'] || keys['ArrowLeft']),
+    right: !!(keys['KeyD'] || keys['ArrowRight']),
+    brake: !!(keys['KeyS'] || keys['ArrowDown']),
+    up: !!(keys['KeyW'] || keys['ArrowUp']),
+  };
+}
 
-  function press(bit) {
-    actions.bits |= bit;
+/* Distance from point P to segment AB. */
+function segDist(px, py, ax, ay, bx, by) {
+  const dx = bx - ax, dy = by - ay;
+  const len2 = dx * dx + dy * dy;
+  let t = len2 === 0 ? 0 : ((px - ax) * dx + (py - ay) * dy) / len2;
+  t = Math.max(0, Math.min(1, t));
+  const cx = ax + t * dx, cy = ay + t * dy;
+  return dist(px, py, cx, cy);
+}
+
+function fmtTime(sec) {
+  const m = Math.floor(sec / 60), s = Math.floor(sec % 60);
+  return m + ':' + String(s).padStart(2, '0');
+}
+
+/* Plot a course from the ship to a world. Shows ETA + fuel, and whether
+   a Veskara slingshot bends the route (cheaper fuel, heat risk). */
+function plotCourse(w) {
+  const sh = S.ship;
+  const d = dist(sh.x, sh.y, w.x, w.y);
+  const eta = d / CFG.CRUISE_SPEED;
+  let slingshot = false;
+  if (w.id !== 'veskara') {
+    const vk = veskara();
+    const bend = segDist(vk.x, vk.y, sh.x, sh.y, w.x, w.y);
+    if (bend < 650) slingshot = true;
   }
+  const fuel = Math.round(d * CFG.FUEL_COST_PER_UNIT * (slingshot ? CFG.SLINGSHOT_FUEL_FACTOR : 1));
+  S.plot = { targetId: w.id, dist: Math.round(d), eta, fuel, slingshot };
+  S.selected = w.id;
+  showMessage('COURSE → ' + w.name + ' · ' + Math.round(d) + 'u · ETA ' + fmtTime(eta) +
+    ' · FUEL ~' + fuel + (slingshot ? ' · SLINGSHOT −40% fuel, heat risk' : ' · direct burn'));
+  Sfx.click();
+}
 
-  function onKeyDown(event) {
-    if (event.repeat) return;
-    keys.add(event.code);
-    if (event.code === 'KeyE') press(ACTION_SCAN);
-    else if (event.code === 'KeyF') press(ACTION_DOCK);
-    else if (event.code === 'KeyR') press(ACTION_REFUEL);
-    else if (event.code === 'KeyP' || event.code === 'Escape') press(ACTION_PAUSE);
-    else if (event.code === 'KeyT') press(ACTION_RESTART);
-    else if (event.code === 'Enter' || event.code === 'Space') press(ACTION_CONFIRM);
-    else if (event.code === 'KeyG') press(ACTION_RESCUE);
-    if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].includes(event.code)) event.preventDefault();
-  }
+function screenToWorld(sx, sy, canvas) {
+  const rect = canvas.getBoundingClientRect();
+  const cx = (sx - rect.left) * (canvas.width / rect.width);
+  const cy = (sy - rect.top) * (canvas.height / rect.height);
+  return {
+    x: S.cam.x + (cx - canvas.width / 2) / S.cam.zoom,
+    y: S.cam.y + (cy - canvas.height / 2) / S.cam.zoom,
+  };
+}
 
-  function onKeyUp(event) {
-    keys.delete(event.code);
-  }
+function initInput(canvas) {
+  window.addEventListener('keydown', (e) => {
+    if (e.repeat) return;
+    keys[e.code] = true;
+    Sfx.ensure();
+    if (!S) return;
+    if (e.code === 'KeyM') { Sfx.muted = !Sfx.muted; showMessage(Sfx.muted ? 'Sound muted' : 'Sound on'); return; }
+    if (e.code === 'KeyP' && (S.mode === 'orbit' || S.mode === 'rover')) {
+      S.paused = !S.paused;
+      showMessage(S.paused ? 'PAUSED — press P to resume' : 'Resumed');
+      return;
+    }
+    if (S.mode === 'title' && (e.code === 'Enter' || e.code === 'Space')) { beginGame(); return; }
+    if (S.mode === 'orbit') {
+      if (e.code === 'KeyE') {
+        const dPort = dist(S.ship.x, S.ship.y, PORT_GLOAM.x, PORT_GLOAM.y);
+        if (dPort < CFG.DOCK_RANGE) tryDock();
+        else tryScan();
+      }
+      if (e.code === 'KeyL') tryLand();
+      if (e.code === 'Escape' && S.docked) undock();
+    } else if (S.mode === 'rover') {
+      if (e.code === 'KeyS') collectSample();
+      if (e.code === 'KeyQ' || e.code === 'Escape') liftOff();
+    }
+  });
+  window.addEventListener('keyup', (e) => { keys[e.code] = false; });
+  window.addEventListener('blur', () => { for (const k in keys) keys[k] = false; });
 
-  function onMouseMove(event) {
-    const rect = canvas.getBoundingClientRect();
-    mouse.x = ((event.clientX - rect.left) / rect.width) * FIELD.width;
-    mouse.y = ((event.clientY - rect.top) / rect.height) * FIELD.height;
-  }
+  canvas.addEventListener('click', (e) => {
+    Sfx.ensure();
+    if (!S || S.mode !== 'orbit' || S.docked) return;
+    const p = screenToWorld(e.clientX, e.clientY, canvas);
+    /* Port Gloam first (dock hint), then worlds. */
+    if (dist(p.x, p.y, PORT_GLOAM.x, PORT_GLOAM.y) < 90) {
+      showMessage('PORT GLOAM — close in and press E to dock');
+      return;
+    }
+    let best = null, bestD = Infinity;
+    for (const w of S.worlds) {
+      const d = dist(p.x, p.y, w.x, w.y);
+      if (d < w.r + 40 && d < bestD) { best = w; bestD = d; }
+    }
+    if (best) plotCourse(best);
+    else { S.plot = null; S.selected = null; }
+  });
 
-  function onMouseDown(event) {
-    onMouseMove(event);
-    mouse.down = true;
-    mouse.clicked = true;
-    mouse.clickX = mouse.x;
-    mouse.clickY = mouse.y;
-  }
-
-  function onMouseUp() {
-    mouse.down = false;
-  }
-
-  window.addEventListener('keydown', onKeyDown);
-  window.addEventListener('keyup', onKeyUp);
-  canvas.addEventListener('mousemove', onMouseMove);
-  canvas.addEventListener('mousedown', onMouseDown);
-  window.addEventListener('mouseup', onMouseUp);
-
-  /** Thrust, turn and brake for this frame, from keys and the held mouse. */
-  function controls() {
-    const left = keys.has('KeyA') || keys.has('ArrowLeft');
-    const right = keys.has('KeyD') || keys.has('ArrowRight');
-    const thrustKey = keys.has('KeyW') || keys.has('ArrowUp');
-    return {
-      thrust: thrustKey || mouse.down ? 1 : 0,
-      turn: (left ? -1 : 0) + (right ? 1 : 0),
-      brake: keys.has('KeyS') || keys.has('ArrowDown'),
-    };
-  }
-
-  /** One-shot actions since the last call; each is consumed once. */
-  function takeActions() {
-    const bits = actions.bits;
-    actions.bits = 0;
-    return bits;
-  }
-
-  /** The last click, in logical canvas coordinates, consumed once. */
-  function takeClick() {
-    if (!mouse.clicked) return null;
-    mouse.clicked = false;
-    return toWorld(mouse.clickX, mouse.clickY);
-  }
-
-  return { controls, takeActions, takeClick, mouse };
+  canvas.addEventListener('mousemove', (e) => { mouse.x = e.clientX; mouse.y = e.clientY; });
 }

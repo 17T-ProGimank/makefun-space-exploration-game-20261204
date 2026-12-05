@@ -1,70 +1,111 @@
-// A small seeded random number generator (mulberry32) and the galaxy it lays out:
-// the same seed gives the same stars, nebulae and planet jitter, which is what makes
-// the screenshot scenes repeatable. Nothing here touches the DOM.
+'use strict';
+/* GLOAMREACH — random.js
+   Seeded RNG (mulberry32) and deterministic sector generation.
+   `?seed=N` fixes the whole sector: starfield, nebulae, world jitter,
+   rover terrain and sample placement. Default seed is 1. */
 
-import { PLANETS, STATION, WORLD } from './config.js';
-
-export function createRandom(seed) {
-  let a = seed | 0;
-  return function random() {
-    a = (a + 0x6d2b79f5) | 0;
+function mulberry32(a) {
+  return function () {
+    a |= 0; a = (a + 0x6D2B79F5) | 0;
     let t = Math.imul(a ^ (a >>> 15), 1 | a);
     t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
 }
 
-/** A field of background stars: x, y, size and a twinkle phase. */
-export function makeStarfield(random, count) {
+function makeRng(seed) {
+  const f = mulberry32(seed >>> 0);
+  return {
+    next: f,
+    range: (a, b) => a + f() * (b - a),
+    int: (a, b) => Math.floor(a + f() * (b - a + 1)),
+    pick: (arr) => arr[Math.floor(f() * arr.length)],
+  };
+}
+
+/* Starfield in sector coordinates (drawn in world space). */
+function generateStars(seed, count, w, h) {
+  const rng = makeRng(seed * 7919 + 13);
+  const colors = ['#F2E8C9', '#D9A441', '#2EC4B6', '#FFFFFF', '#C9CFE8'];
   const stars = [];
-  for (let i = 0; i < count; i += 1) {
+  for (let i = 0; i < count; i++) {
     stars.push({
-      x: random() * WORLD.width,
-      y: random() * WORLD.height,
-      size: 0.6 + random() * 1.7,
-      phase: random() * Math.PI * 2,
-      warm: random() < 0.25,
+      x: rng.range(0, w), y: rng.range(0, h),
+      r: rng.range(0.5, 1.9), tw: rng.range(0, 6.283),
+      c: rng.pick(colors),
     });
   }
   return stars;
 }
 
-/** A few huge, soft nebula blobs that tint the background. */
-export function makeNebulae(random, count) {
-  const colours = ['#1b2a55', '#3a1b4d', '#123a3a', '#40204a'];
-  const blobs = [];
-  for (let i = 0; i < count; i += 1) {
-    blobs.push({
-      x: random() * WORLD.width,
-      y: random() * WORLD.height,
-      radius: 320 + random() * 420,
-      color: colours[i % colours.length],
+/* Soft nebula blobs, drawn in screen space with parallax. */
+function generateNebulae(seed, count) {
+  const rng = makeRng(seed * 104729 + 77);
+  const colors = ['rgba(46,196,182,0.10)', 'rgba(217,164,65,0.09)', 'rgba(228,87,46,0.08)', 'rgba(120,90,200,0.08)'];
+  const nebulae = [];
+  for (let i = 0; i < count; i++) {
+    nebulae.push({
+      x: rng.range(0, 1280), y: rng.range(0, 800),
+      r: rng.range(180, 420), c: rng.pick(colors),
     });
   }
-  return blobs;
+  return nebulae;
 }
 
-/**
- * Lay out the galaxy: the station and the nine planets from the table, each jittered
- * a little from its anchor so the map feels placed, not gridded. The jitter is small
- * enough that no planet ever crowds another or leaves the world.
- */
-export function generateGalaxy(seed) {
-  const random = createRandom(seed);
-  const planets = PLANETS.map((def) => ({
-    ...def,
-    x: def.at[0] + (random() - 0.5) * 70,
-    y: def.at[1] + (random() - 0.5) * 70,
-    surveyed: false,
-    harvested: false,
-    seed: random(),
-  }));
-  const station = { ...STATION, x: STATION.at[0], y: STATION.at[1] };
+/* Slight deterministic jitter for world positions, so seeds differ. */
+function jitterWorlds(seed, defs) {
+  const rng = makeRng(seed * 31 + 5);
+  return defs.map((d) => {
+    const copy = Object.assign({}, d);
+    if (d.id !== 'veskara') {
+      copy.x = d.x + rng.range(-46, 46);
+      copy.y = d.y + rng.range(-46, 46);
+    }
+    return copy;
+  });
+}
+
+/* Rover terrain: sum of two sines, phase fixed per world + seed. */
+function terrainPhase(seed, worldId) {
+  let h = 7;
+  for (let i = 0; i < worldId.length; i++) h = (h * 31 + worldId.charCodeAt(i)) >>> 0;
+  const rng = makeRng((seed * 131 + h) >>> 0);
   return {
-    seed,
-    planets,
-    station,
-    stars: makeStarfield(random, 420),
-    nebulae: makeNebulae(random, 5),
+    base: 560,
+    a1: rng.range(26, 64), f1: rng.range(0.0035, 0.008), p1: rng.range(0, 6.283),
+    a2: rng.range(10, 30), f2: rng.range(0.012, 0.026), p2: rng.range(0, 6.283),
+    craterX: rng.range(500, 2600),
   };
+}
+
+function terrainHeight(ph, x) {
+  let y = ph.base + Math.sin(x * ph.f1 + ph.p1) * ph.a1 + Math.sin(x * ph.f2 + ph.p2) * ph.a2;
+  /* One broad crater dip. */
+  const dc = (x - ph.craterX) / 170;
+  if (dc > -1 && dc < 1) y += (1 - dc * dc) * 46;
+  return y;
+}
+
+/* Rover sample nodes + hazard vents for one world, deterministic. */
+function generateRoverSites(seed, worldId, hasRelic) {
+  let h = 11;
+  for (let i = 0; i < worldId.length; i++) h = (h * 37 + worldId.charCodeAt(i)) >>> 0;
+  const rng = makeRng((seed * 977 + h) >>> 0);
+  const samples = [];
+  const used = [];
+  for (let i = 0; i < CFG.ROVER_SAMPLES_PER_WORLD; i++) {
+    let x = rng.range(220, 2900);
+    let tries = 0;
+    while (used.some((u) => Math.abs(u - x) < 220) && tries < 20) { x = rng.range(220, 2900); tries++; }
+    used.push(x);
+    samples.push({ x, taken: false, kind: 'sample' });
+  }
+  if (hasRelic) {
+    let x = rng.range(600, 2600);
+    while (used.some((u) => Math.abs(u - x) < 260)) x = rng.range(600, 2600);
+    samples.push({ x, taken: false, kind: 'relic' });
+  }
+  const vents = [];
+  for (let i = 0; i < 3; i++) vents.push({ x: rng.range(300, 2800), w: rng.range(30, 60) });
+  return { samples, vents };
 }
