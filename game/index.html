@@ -3,234 +3,168 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>GLOAMREACH — Chart the Ember Tide</title>
+<title>EMBERWAKE — Chart the Cinder Reach</title>
 <style>
-  * { box-sizing: border-box; margin: 0; padding: 0; }
-  html, body { height: 100%; overflow: hidden; background: #0A1024; }
-  body {
-    font-family: ui-monospace, Menlo, Consolas, "Liberation Mono", monospace;
-    color: #F2E8C9;
-    -webkit-user-select: none; user-select: none;
+  :root {
+    --panel: rgba(8, 14, 30, 0.88);
+    --border: #2e4a6b;
+    --text: #dfe9f5;
+    --dim: #8fa3bd;
+    --gold: #ffc857;
+    --ember: #ff7a2f;
+    --green: #7ee787;
+    --red: #ff6b6b;
+    --cyan: #5fd4e6;
   }
-  #wrap { position: relative; width: 100vw; height: 100vh; }
-  canvas#game { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { width: 100%; height: 100%; overflow: hidden; background: #070b1a; }
+  body { font-family: ui-monospace, Menlo, Consolas, monospace; color: var(--text); }
+  #stage { position: relative; width: 1280px; height: 800px; margin: 0 auto; }
+  #game { display: block; width: 1280px; height: 800px; background: #070b1a; }
 
   /* ---- top HUD bar ---- */
-  #topbar {
-    position: absolute; top: 0; left: 0; right: 0; height: 52px;
-    display: flex; align-items: center; gap: 10px; padding: 0 12px;
-    background: linear-gradient(180deg, rgba(6,10,26,0.92), rgba(6,10,26,0.72));
-    border-bottom: 1px solid rgba(217,164,65,0.45);
-    pointer-events: none; z-index: 5;
-  }
-  #topbar .brand { color: #D9A441; font-weight: bold; font-size: 13px; letter-spacing: 1px; white-space: nowrap; }
-  #topbar .brand span { color: #2EC4B6; }
-  .meter { display: flex; align-items: center; gap: 5px; font-size: 11px; white-space: nowrap; }
-  .meter .lab { color: #8B93B8; letter-spacing: 1px; }
-  .meter .bar-outer { width: 70px; height: 10px; background: rgba(242,232,201,0.14); border: 1px solid rgba(242,232,201,0.25); }
-  .meter .bar { height: 100%; width: 100%; transition: width 0.15s linear; }
-  .meter .val { color: #F2E8C9; min-width: 44px; }
-  .stat { font-size: 11px; white-space: nowrap; }
-  .stat b { color: #D9A441; }
-  .stat .teal { color: #2EC4B6; }
+  #hud { position: absolute; top: 0; left: 0; right: 0; display: flex; gap: 14px;
+    align-items: center; padding: 8px 14px; background: var(--panel);
+    border-bottom: 1px solid var(--border); font-size: 13px; z-index: 5; }
+  #hud .brand { font-size: 16px; font-weight: 700; color: var(--gold); letter-spacing: 2px; white-space: nowrap; }
+  .meter { display: flex; align-items: center; gap: 6px; white-space: nowrap; }
+  .meter .label { color: var(--dim); font-size: 11px; }
+  .bar { width: 90px; height: 10px; background: #16233a; border: 1px solid var(--border); }
+  .bar > div { height: 100%; background: var(--ember); }
+  #hud-hull-fill { background: var(--green); }
+  .stat { white-space: nowrap; }
+  .stat b { color: var(--gold); }
+  .stat .lbl { color: var(--dim); font-size: 11px; }
+  #hud-clock { width: 110px; }
+  #hud-clock-fill { background: var(--cyan); }
 
-  /* ---- side panels ---- */
-  .panel {
-    position: absolute; z-index: 5; pointer-events: none;
-    background: rgba(10,16,36,0.82); border: 1px solid rgba(217,164,65,0.45);
-    padding: 10px 12px; font-size: 11.5px; line-height: 1.5;
-  }
-  .panel h3 {
-    font-size: 11px; letter-spacing: 2px; color: #D9A441;
-    border-bottom: 1px solid rgba(217,164,65,0.35);
-    padding-bottom: 4px; margin-bottom: 6px;
-  }
-  #logPanel { top: 62px; left: 12px; width: 308px; }
-  #logPanel h3 span { color: #2EC4B6; }
-  .log-entry { margin-bottom: 6px; color: #C9CFE8; }
-  .log-entry.log-scan { color: #2EC4B6; }
-  .log-entry.log-relic { color: #D9A441; font-weight: bold; }
-  .log-entry.log-story { color: #F2E8C9; }
-  .log-entry.log-contract { color: #F08A4B; }
-  .log-entry.log-assist { color: #2EC4B6; font-style: italic; }
-  .log-entry.log-flavour { color: #8B93B8; font-style: italic; padding-left: 8px; }
-  .log-entry.log-win { color: #D9A441; font-weight: bold; }
-  .log-entry.log-dock, .log-entry.log-refit, .log-entry.log-land, .log-entry.log-sample { color: #C9CFE8; }
-  #rightPanel { top: 62px; right: 12px; width: 284px; }
-  .contract { margin-bottom: 4px; color: #C9CFE8; }
-  .contract.done { color: #2EC4B6; }
-  .codex-row { margin-bottom: 3px; color: #C9CFE8; }
-  .codex-row b { color: #D9A441; display: inline-block; min-width: 62px; }
-  #rightPanel .section { margin-bottom: 10px; }
+  /* ---- right panels: log + contracts ---- */
+  #side { position: absolute; top: 52px; right: 10px; width: 288px; z-index: 5;
+    display: flex; flex-direction: column; gap: 10px; }
+  .panel { background: var(--panel); border: 1px solid var(--border); padding: 10px 12px; }
+  .panel h2 { font-size: 12px; letter-spacing: 2px; color: var(--gold); margin-bottom: 8px; }
+  #log-list { list-style: none; font-size: 12px; line-height: 1.5; max-height: 208px; overflow: hidden; }
+  #log-list li { border-bottom: 1px solid rgba(46, 74, 107, 0.5); padding: 3px 0; }
+  #log-list .log-sol { color: var(--cyan); }
+  #contracts-list { list-style: none; font-size: 12px; line-height: 1.7; }
+  #contracts-list li.done { color: var(--green); }
 
-  /* ---- bottom prompt ---- */
-  #prompt {
-    position: absolute; bottom: 12px; left: 50%; transform: translateX(-50%);
-    z-index: 5; pointer-events: none; white-space: nowrap;
-    background: rgba(10,16,36,0.85); border: 1px solid rgba(46,196,182,0.5);
-    color: #F2E8C9; font-size: 12.5px; padding: 8px 16px; letter-spacing: 0.5px;
-  }
+  /* ---- storm banner + hint bar ---- */
+  #storm-banner { display: none; position: absolute; top: 52px; left: 50%; transform: translateX(-50%);
+    background: rgba(90, 20, 90, 0.9); border: 1px solid #c78cff; color: #f0d8ff;
+    padding: 7px 18px; font-size: 13px; letter-spacing: 1px; z-index: 6; }
+  #hint { position: absolute; bottom: 10px; left: 50%; transform: translateX(-50%);
+    background: var(--panel); border: 1px solid var(--border); padding: 7px 16px;
+    font-size: 12px; color: var(--dim); z-index: 5; white-space: nowrap; }
+  #hint b { color: var(--text); }
+
+  /* ---- minimap ---- */
+  #minimap { position: absolute; right: 10px; bottom: 44px; width: 210px; height: 146px;
+    border: 1px solid var(--border); z-index: 5; background: rgba(8, 14, 30, 0.85); }
 
   /* ---- overlays ---- */
-  .overlay {
-    position: absolute; inset: 0; z-index: 10;
-    display: flex; align-items: center; justify-content: center;
-    background: rgba(6,10,26,0.72);
-  }
-  .card {
-    width: 640px; max-width: 92vw; max-height: 92vh; overflow-y: auto;
-    background: #0A1024; border: 2px solid #D9A441;
-    box-shadow: 0 0 60px rgba(217,164,65,0.25), 0 0 0 6px rgba(10,16,36,0.9);
-    padding: 28px 32px; text-align: center;
-  }
-  .card h1 { color: #D9A441; font-size: 34px; letter-spacing: 6px; margin-bottom: 4px; }
-  .card h2 { color: #2EC4B6; font-size: 13px; letter-spacing: 3px; font-weight: normal; margin-bottom: 18px; }
-  .card p { font-size: 13px; line-height: 1.7; color: #C9CFE8; margin-bottom: 12px; text-align: left; }
-  .card p b { color: #F2E8C9; }
-  .card .gold { color: #D9A441; }
-  .card .teal { color: #2EC4B6; }
-  .controls {
-    text-align: left; font-size: 12px; line-height: 1.9; color: #8B93B8;
-    border: 1px solid rgba(217,164,65,0.35); padding: 10px 14px; margin: 12px 0 18px;
-  }
-  .controls b { color: #F2E8C9; }
-  button {
-    font-family: inherit; cursor: pointer;
-    background: #D9A441; color: #0A1024; border: none;
-    font-size: 14px; font-weight: bold; letter-spacing: 2px;
-    padding: 12px 26px; margin: 4px;
-  }
-  button:hover { background: #E8B95C; }
-  button:disabled { background: #3A4258; color: #8B93B8; cursor: default; }
-  button.ghost { background: transparent; color: #2EC4B6; border: 1px solid #2EC4B6; }
-  button.ghost:hover { background: rgba(46,196,182,0.15); }
-  button.wide { display: block; width: 100%; margin: 6px 0; text-align: left; font-size: 12.5px; padding: 10px 14px; }
-  .ledger { text-align: left; font-size: 13px; line-height: 2; margin: 10px 0 16px; }
-  .ledger b { color: #D9A441; display: inline-block; min-width: 150px; }
-  #endRank { color: #2EC4B6; font-size: 15px; letter-spacing: 2px; margin-bottom: 10px; }
-  #depotOverlay .card, #endOverlay .card { text-align: left; }
-  #depotOverlay h1, #endOverlay h1 { text-align: center; }
-  #endOverlay h2 { text-align: center; }
-  .depot-line { font-size: 13px; color: #C9CFE8; margin-bottom: 10px; line-height: 1.6; }
-
-  /* ---- diagnostics (self-test / errors) ---- */
-  #selftest, #errors {
-    position: absolute; z-index: 20; left: 8px;
-    font-size: 12px; padding: 4px 8px; pointer-events: none;
-  }
-  #selftest { top: 56px; background: rgba(6,10,26,0.9); color: #2EC4B6; }
-  #errors { bottom: 8px; left: 8px; color: #ff6b5e; max-width: 60vw; white-space: pre-wrap; }
+  .overlay { position: absolute; inset: 0; display: none; align-items: center; justify-content: center;
+    background: rgba(4, 7, 16, 0.72); z-index: 10; }
+  .card { background: var(--panel); border: 1px solid var(--border); padding: 28px 34px;
+    max-width: 640px; text-align: center; }
+  .card h1 { font-size: 44px; letter-spacing: 6px; color: var(--gold); margin-bottom: 6px; }
+  .card h2 { font-size: 22px; letter-spacing: 3px; color: var(--gold); margin-bottom: 10px; }
+  .card .sub { font-size: 14px; color: var(--cyan); letter-spacing: 2px; margin-bottom: 16px; }
+  .card p { font-size: 13px; line-height: 1.7; color: var(--text); margin-bottom: 10px; text-align: left; }
+  .card .keys { font-size: 12px; line-height: 1.9; color: var(--dim); text-align: left; margin-bottom: 16px; }
+  .card .keys b { color: var(--text); }
+  button { font-family: inherit; font-size: 13px; letter-spacing: 1px; color: var(--text);
+    background: #16233a; border: 1px solid var(--border); padding: 10px 18px; cursor: pointer; }
+  button:hover:not(:disabled) { background: #22375a; border-color: var(--gold); }
+  button:disabled { opacity: 0.45; cursor: default; }
+  button.primary { background: #7a3a10; border-color: var(--ember); color: #ffe8d0; font-size: 15px; padding: 12px 26px; }
+  button.primary:hover { background: #9a4a14; }
+  .depot-btn { display: block; width: 100%; margin: 6px 0; text-align: left; }
+  .depot-btn.owned { color: var(--green); }
+  #depot-msg { min-height: 20px; color: var(--gold); font-size: 13px; margin: 8px 0; }
+  .depot-row { display: flex; justify-content: space-between; font-size: 13px; padding: 4px 0; }
+  .depot-row span:last-child { color: var(--gold); }
+  #end-stats { display: grid; grid-template-columns: 1fr auto; gap: 5px 22px;
+    font-size: 13px; text-align: left; margin: 14px 0; }
+  #end-stats .stat-key { color: var(--dim); }
+  #end-stats .stat-val { color: var(--text); font-weight: 700; text-align: right; }
+  #end-grade { font-size: 26px; letter-spacing: 4px; margin: 6px 0; }
+  #end-blurb { font-size: 13px; color: var(--dim); margin-bottom: 16px; }
+  #selftest { display: none; position: absolute; left: 10px; bottom: 44px; z-index: 20;
+    background: #101c30; border: 1px solid var(--border); color: var(--green);
+    font-size: 11px; padding: 8px 10px; max-width: 700px; }
 </style>
-<script>
-  /* Error trap, installed before any game script loads, so a headless
-     --dump-dom check can see console errors in #errors. */
-  window.__gloamErrors = [];
-  function __gloamReport(msg) {
-    window.__gloamErrors.push(String(msg));
-    var el = document.getElementById('errors');
-    if (el) el.textContent = window.__gloamErrors.join('\n');
-  }
-  window.addEventListener('error', function (e) { __gloamReport('ERROR: ' + e.message + ' @ ' + (e.filename || '') + ':' + (e.lineno || '')); });
-  window.addEventListener('unhandledrejection', function (e) { __gloamReport('REJECTION: ' + (e.reason && e.reason.message ? e.reason.message : e.reason)); });
-</script>
 </head>
 <body>
-<div id="wrap">
+<div id="stage">
   <canvas id="game" width="1280" height="800"></canvas>
 
-  <div id="topbar">
-    <div class="brand">GLOAM<span>REACH</span></div>
-    <div class="meter"><span class="lab">FUEL</span><div class="bar-outer"><div class="bar" id="fuelBar"></div></div><span class="val" id="fuelText">100 / 100</span></div>
-    <div class="meter"><span class="lab">HULL</span><div class="bar-outer"><div class="bar" id="hullBar"></div></div><span class="val" id="hullText">100%</span></div>
-    <div class="meter"><span class="lab">HEAT</span><div class="bar-outer"><div class="bar" id="heatBar"></div></div><span class="val" id="heatText">0°</span></div>
-    <div class="stat">◈ <b id="creditsText">0 cr</b></div>
-    <div class="stat">SOL <b id="solText">SOL 1 / 24</b><div class="bar-outer" style="display:inline-block;width:70px;height:8px;vertical-align:middle;margin-left:6px;"><div class="bar" id="solBar" style="background:#2EC4B6"></div></div></div>
-    <div class="stat">SAMPLES <span class="teal" id="samplesText">0 / 40</span></div>
-    <div class="stat">RELICS <b id="relicsText">0 / 3</b></div>
-    <div class="stat">CHART <span class="teal" id="chartText">0 / 8</span></div>
+  <div id="hud">
+    <span class="brand">EMBERWAKE</span>
+    <span class="meter"><span class="label">FUEL</span><span class="bar"><div id="hud-fuel-fill" style="width:100%"></div></span><span id="hud-fuel-num">100</span></span>
+    <span class="meter"><span class="label">HULL</span><span class="bar"><div id="hud-hull-fill" style="width:100%"></div></span><span id="hud-hull-num">100</span></span>
+    <span class="stat"><span class="lbl">EMBER </span><b id="hud-ember">0</b></span>
+    <span class="stat"><span class="lbl">CREDITS </span><b id="hud-credits">120 cr</b></span>
+    <span class="stat"><span class="lbl">WORLDS </span><b id="hud-worlds">0/24</b></span>
+    <span class="stat"><span class="lbl">BEACONS </span><b id="hud-beacons">0/8</b></span>
+    <span class="stat"><span class="lbl">SALVAGE </span><b id="hud-salvage">0/6</b></span>
+    <span class="stat"><span class="lbl">SAMPLES </span><b id="hud-samples">0/40</b></span>
+    <span class="stat"><span class="lbl">RELICS </span><b id="hud-relics">0/3</b></span>
+    <span class="meter"><span class="label" id="hud-sol">SOL 1/30</span><span class="bar" id="hud-clock"><div id="hud-clock-fill" style="width:100%"></div></span></span>
   </div>
 
-  <div id="logPanel" class="panel">
-    <h3>DISCOVERY LOG <span>— SS EMBER KITE</span></h3>
-    <div id="logList"></div>
+  <div id="side">
+    <div class="panel"><h2>DISCOVERY LOG</h2><ul id="log-list"></ul></div>
+    <div class="panel"><h2>GUILD CONTRACTS</h2><ul id="contracts-list"></ul></div>
   </div>
 
-  <div id="rightPanel" class="panel">
-    <div class="section">
-      <h3>GUILD CONTRACTS</h3>
-      <div id="contractList"></div>
-    </div>
-    <div class="section">
-      <h3>CODEX</h3>
-      <div id="codexList"></div>
-    </div>
-    <div class="section" style="margin-bottom:0">
-      <h3>THE TRADE-OFF</h3>
-      <div style="color:#C9CFE8">Direct burns are fast and thirsty. A <span style="color:#2EC4B6">slingshot past Veskara</span> is free velocity — but the Tide heats your hull. Skim her upper air to refuel, and never let the heat pass 100°.</div>
-    </div>
-  </div>
-
-  <div id="prompt">Loading the Ember Tide…</div>
+  <div id="storm-banner">⚠ STORM CELL — HULL TAKING DAMAGE · BURN CLEAR ⚠</div>
+  <canvas id="minimap" width="210" height="146"></canvas>
+  <div id="hint">ENTER — begin the expedition</div>
   <div id="selftest"></div>
-  <div id="errors"></div>
 
-  <div id="titleOverlay" class="overlay">
+  <div class="overlay" id="title-screen">
     <div class="card">
-      <h1>GLOAMREACH</h1>
-      <h2>CHART THE EMBER TIDE · SS EMBER KITE · PORT GLOAM</h2>
-      <p>The <b class="gold">Ember Tide</b> is rising over the sector, and the Gloamreach Guild wants it charted before it breaks. You fly the <b>SS Ember Kite</b> out of <b class="teal">Port Gloam</b> with a half-full tank, a borrowed rover, and <b>24 sols</b> on the clock.</p>
-      <p>Chart <b>6 of 8 worlds</b>, recover <b>3 relics</b>, bring home <b>40 samples</b> — then file the chart at Port Gloam before <b>Sol 24</b>. <b class="gold">Veskara</b>, the great ringed giant, will lend you her spin for free if you dare to fly close — and her upper air will refill your tanks, if the heat does not eat your hull first.</p>
-      <div class="controls">
-        <b>W</b> thrust · <b>A / D</b> steer · <b>S</b> brake &nbsp;|&nbsp; <b>click a world</b> to plot a course (ETA + fuel)<br>
-        <b>E</b> scan in range · dock at Port Gloam &nbsp;|&nbsp; <b>L</b> planetfall (rover) · <b>S</b> collect · <b>Q</b> lift off<br>
-        <b>P</b> pause · <b>M</b> mute · fuel is the binding constraint — plan every burn
+      <h1>EMBERWAKE</h1>
+      <div class="sub">CHART THE CINDER REACH</div>
+      <p>Twenty-four worlds drift in a storm-swept Reach. Your ship, the <b>SS Emberwake</b>, has
+      30 sols to chart 18 of them, light the 8 lantern beacons, salvage the lost derelicts, and
+      dig the Old Relics out of the dirt — then file the chart at Port Cinderhome.</p>
+      <p>Storm cells drift with the wind and chew hull. The ringed giant Cindral bends every
+      nearby course — plot past it and the slingshot pays 40% of your fuel.</p>
+      <div class="keys">
+        <b>W / ↑</b> thrust &nbsp; <b>A D / ← →</b> steer &nbsp; <b>S / ↓</b> brake<br>
+        <b>Click a world</b> plot a course &nbsp; <b>E</b> scan / dock / salvage<br>
+        <b>L</b> land the rover &nbsp; <b>B</b> light a beacon &nbsp; <b>P</b> pause &nbsp; <b>M</b> mute
       </div>
-      <button id="beginBtn">BEGIN EXPEDITION</button>
+      <button class="primary" id="title-begin">BEGIN THE EXPEDITION</button>
     </div>
   </div>
 
-  <div id="depotOverlay" class="overlay" style="display:none">
+  <div class="overlay" id="depot-screen">
     <div class="card">
-      <h1>PORT GLOAM</h1>
-      <h2>GUILD DEPOT · REFUEL · REFIT · FILE THE CHART</h2>
-      <div class="depot-line" id="depotFuel"></div>
-      <div class="depot-line">Your purse: <b class="gold" id="depotCredits"></b></div>
-      <div class="depot-line" id="depotChart"></div>
-      <button class="wide" id="refuelBtn">REFUEL</button>
-      <button class="wide" id="refit-tank">BUY — Extended tank</button>
-      <button class="wide" id="refit-heatsink">BUY — Heat sinks</button>
-      <button class="wide" id="refit-scanner">BUY — Long-range scanner</button>
-      <button class="wide" id="fileChartBtn">FILE THE CHART</button>
-      <button class="ghost wide" id="undockBtn">UNDOCK — BACK TO THE TIDE</button>
+      <h2>⚓ CINDERHOME DEPOT</h2>
+      <div class="depot-row"><span id="depot-fuel">Fuel</span><span id="depot-credits">Credits</span></div>
+      <div class="depot-row"><span id="depot-hull">Hull</span><span></span></div>
+      <div id="depot-msg"></div>
+      <button class="depot-btn" id="depot-refuel">REFUEL FULL</button>
+      <button class="depot-btn" id="depot-repair">REPAIR HULL</button>
+      <div id="refit-list"></div>
+      <button class="depot-btn" id="depot-file">📋 FILE THE CHART — END THE EXPEDITION</button>
+      <button class="depot-btn" id="depot-undock">UNDOCK — BACK TO THE REACH</button>
     </div>
   </div>
 
-  <div id="endOverlay" class="overlay" style="display:none">
+  <div class="overlay" id="end-screen">
     <div class="card">
-      <h1 id="endTitle">CHART FILED</h1>
-      <h2 id="endRank"></h2>
-      <p id="endDetail"></p>
-      <div class="ledger">
-        <div><b>Chart</b><span id="endChart"></span></div>
-        <div><b>Relics</b><span id="endRelics"></span></div>
-        <div><b>Samples</b><span id="endSamples"></span></div>
-        <div><b>Credits</b><span id="endCredits"></span></div>
-        <div><b>Contracts</b><span id="endContracts"></span></div>
-        <div><b>Time</b><span id="endSols"></span></div>
-      </div>
-      <p style="color:#8B93B8">The Ember Kite's log is filed in the Guild archive at Port Gloam. The Tide keeps turning — and somewhere out there, another sector waits for a ship brave enough to chart it.</p>
-      <button id="playAgainBtn">FLY AGAIN</button>
+      <h2 id="end-title">CHART FILED</h2>
+      <div id="end-grade">GRADE A</div>
+      <div id="end-stats"></div>
+      <div id="end-blurb"></div>
+      <button class="primary" id="again-btn">FLY THE REACH AGAIN</button>
     </div>
   </div>
 </div>
-
-<script src="src/config.js"></script>
-<script src="src/random.js"></script>
-<script src="src/sound.js"></script>
-<script src="src/world.js"></script>
-<script src="src/scan.js"></script>
-<script src="src/input.js"></script>
-<script src="src/render.js"></script>
-<script src="src/main.js"></script>
+<script type="module" src="./src/main.js"></script>
 </body>
 </html>
