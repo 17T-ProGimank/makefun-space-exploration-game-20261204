@@ -1,365 +1,297 @@
-// EMBERWAKE — Chart the Cinder Reach: game loop, HUD, depot and end overlays,
-// staged screenshot scenes (?shot=) and the synchronous self-test (?selftest=1).
+// LUMENWAKE — Chart the Starless Reach: game loop, HUD, overlays, staged
+// screenshot scenes (?shot=) and the synchronous self-test (?selftest=1).
+// The loop owns time; the modules own the rules. Nothing in here invents a
+// rule — it only calls the functions that do.
 
-import { CONFIG, PALETTE, REFITS, CONTRACTS } from './config.js';
-import { clamp, distance } from './random.js';
-import { newExpedition, findWorld, logLine, contractById } from './sector.js';import { stepShip, stepStorms, plotCourse, clearPlotIfArrived, scanRangeOf } from './flight.js';
+import { CONFIG, REFITS, SHIP_NAME, PORT_NAME, REACH_NAME } from './config.js';
+import { newExpedition, logLine, syncContracts, terrainHeight } from './sector.js';
+import { stepShip, stepRover, stepClock } from './flight.js';
+import { render } from './render.js';
+import { bindInput, keys } from './input.js';
+import { playSound } from './sound.js';
 import {
   scanWorld, dockPort, undock, refuel, repairHull, buyRefit, salvageDerelict,
-  lightBeacon, landRover, stepRover, collectSample, liftOff, fileChart, expireClock, nearPort,
-  terrainHeight,
+  lightBeacon, landRover, liftOff, collectSample, warpJump, pingAnomaly,
+  openVault, fileChart, endRun,
 } from './actions.js';
-import { drawSpace, drawRover, drawMinimap } from './render.js';
-import { createInput } from './input.js';
-import * as sound from './sound.js';
 
 const params = new URLSearchParams(location.search);
-const SEED = Math.abs(parseInt(params.get('seed') || '1', 10)) || 1;
+const seed = Number(params.get('seed') || '1');
 const SHOT = params.get('shot') || '';
 const SELFTEST = params.get('selftest') === '1';
 
+const state = newExpedition(seed);
 const canvas = document.getElementById('game');
 const ctx = canvas.getContext('2d');
 const minimap = document.getElementById('minimap');
-const miniCtx = minimap.getContext('2d');
 
-const state = newExpedition(SEED);
-const input = createInput(canvas, onCanvasClick);
+const $ = (id) => document.getElementById(id);
+const show = (id, on) => { $(id).style.display = on ? 'flex' : 'none'; };
 
-function $(id) { return document.getElementById(id); }
+function refreshHud() {
+  const ship = state.ship;
+  $('hud-fuel-fill').style.width = `${(ship.fuel / ship.maxFuel) * 100}%`;
+  $('hud-fuel-num').textContent = Math.round(ship.fuel);
+  $('hud-hull-fill').style.width = `${ship.hull}%`;
+  $('hud-hull-num').textContent = Math.round(ship.hull);
+  $('hud-heat-fill').style.width = `${ship.heat}%`;
+  $('hud-heat-num').textContent = `${Math.round(ship.heat)}°`;
+  $('hud-heat').style.display = ship.heat > 1 ? 'flex' : 'none';
+  $('hud-ember').textContent = state.ember;
+  $('hud-credits').textContent = `${state.credits} cr`;
+  $('hud-worlds').textContent = `${state.worldsCharted}/${CONFIG.worldCount}`;
+  $('hud-beacons').textContent = `${state.beaconsLit}/${CONFIG.beaconCount}`;
+  $('hud-salvage').textContent = `${state.derelictsSalvaged}/${CONFIG.derelictCount}`;
+  $('hud-samples').textContent = `${state.samples}/${CONFIG.sampleTarget}`;
+  $('hud-vaults').textContent = `${state.anomaliesFound}/${CONFIG.anomalyCount}`;
+  $('hud-sol').textContent = `SOL ${state.sol}/${CONFIG.solsTotal}${state.surge ? ' · SURGE' : ''}`;
+  $('hud-clock-fill').style.width = `${(state.timeLeft / (CONFIG.solsTotal * CONFIG.solSeconds)) * 100}%`;
 
-// ---- overlays ----
+  $('log-list').innerHTML = state.log
+    .map((l) => `<li><span class="log-sol">S${l.sol}</span> ${l.text}</li>`)
+    .join('');
+  $('contracts-list').innerHTML = state.contracts
+    .map((c) => `<li class="${c.done ? 'done' : ''}">${c.done ? '✓' : '○'} ${c.name} — ${c.have}/${c.target} · ${c.reward} cr</li>`)
+    .join('');
+  $('storm-banner').style.display = state.inStorm && state.mode === 'fly' ? 'block' : 'none';
+  $('surge-banner').style.display = state.surge && state.mode !== 'title' ? 'block' : 'none';
+  $('minimap').style.display = state.mode === 'title' ? 'none' : 'block';
+  $('hint').innerHTML = hintText();
+  if (state.codexOpen) refreshCodex();
+}
 
-function show(id, visible) {
-  const el = $(id);
-  if (el) el.style.display = visible ? 'flex' : 'none';
+function hintText() {
+  if (state.mode === 'title') return '<b>ENTER</b> — begin the expedition';
+  if (state.mode === 'docked') return 'Depot open — refuel, refit, or file the chart';
+  if (state.mode === 'rover') return '<b>A D</b> drive · <b>W</b> hop · <b>S</b> dig a sample · <b>Q</b> lift off';
+  if (state.mode === 'end') return 'Expedition over — <b>ENTER</b> flies the Reach again';
+  if (state.paused) return 'Paused — <b>P</b> to resume';
+  return '<b>W</b> thrust · <b>A D</b> steer · <b>S</b> brake · <b>Click</b> plot a course · <b>E</b> scan / dock · <b>L</b> land rover · <b>B</b> beacon · <b>X</b> ping vault · <b>G</b> warp · <b>C</b> codex';
+}
+
+function refreshCodex() {
+  const charted = state.worlds.filter((w) => w.charted);
+  const vaults = state.anomalies.filter((a) => a.found);
+  const owned = REFITS.filter((r) => state.refits[r.id]);
+  $('codex-panel').style.display = state.codexOpen ? 'block' : 'none';
+  $('codex-list').innerHTML = [
+    `<li><b>Charted worlds (${charted.length})</b></li>`,
+    ...charted.map((w) => `<li>${w.name} — ${w.resource}, ${w.rarity}</li>`),
+    `<li><b>Vaults opened (${vaults.length})</b></li>`,
+    ...vaults.map((a) => `<li>${a.name}</li>`),
+    `<li><b>Refits fitted (${owned.length})</b></li>`,
+    ...owned.map((r) => `<li>${r.name}</li>`),
+  ].join('');
 }
 
 function refreshDepot() {
-  $('depot-fuel').textContent = `Fuel ${Math.round(state.ship.fuel)}/${state.ship.maxFuel} — refuel full: ${Math.ceil((state.ship.maxFuel - state.ship.fuel) * CONFIG.refuelCostPerUnit)} cr`;
-  $('depot-hull').textContent = `Hull ${Math.round(state.ship.hull)}/100 — repair: ${Math.ceil((100 - state.ship.hull) * CONFIG.repairCostPerHull)} cr`;
+  $('depot-fuel').textContent = `Fuel ${Math.round(state.ship.fuel)} / ${state.ship.maxFuel}`;
   $('depot-credits').textContent = `Credits ${state.credits} cr`;
-  const list = $('refit-list');
-  list.innerHTML = '';
-  for (const r of REFITS) {
+  $('depot-hull').textContent = `Hull ${Math.round(state.ship.hull)} / ${CONFIG.baseHull}`;
+  $('refit-list').innerHTML = REFITS.map((r) => {
     const owned = state.refits[r.id];
-    const btn = document.createElement('button');
-    btn.className = 'depot-btn' + (owned ? ' owned' : '');
-    btn.textContent = owned ? `${r.name} — FITTED` : `${r.name} — ${r.cost} cr · ${r.desc}`;
-    btn.disabled = owned || state.credits < r.cost;
+    return `<button class="depot-btn ${owned ? 'owned' : ''}" data-refit="${r.id}" ${owned ? 'disabled' : ''}>`
+      + `${owned ? '✓ ' : ''}${r.name} — ${r.desc} · ${r.cost} cr</button>`;
+  }).join('');
+  for (const btn of document.querySelectorAll('[data-refit]')) {
     btn.addEventListener('click', () => {
-      const msg = buyRefit(state, r.id);
+      const refit = REFITS.find((r) => r.id === btn.dataset.refit);
+      const msg = buyRefit(state, refit.id, refit);
       $('depot-msg').textContent = msg;
-      sound.soundDock();
+      playSound(state, 'coin');
       refreshDepot();
+      refreshHud();
     });
-    list.appendChild(btn);
   }
 }
 
 function refreshEnd() {
   const s = state.endStats;
-  if (!s) return;
   $('end-title').textContent = state.endReason;
-  $('end-grade').textContent = state.filed ? `GRADE ${state.grade}` : 'NO GRADE';
-  $('end-grade').style.color = state.filed ? PALETTE.hudGold : PALETTE.hudRed;
-  const rows = [
-    ['Worlds charted', `${s.worlds} / 24`],
-    ['Lantern beacons lit', `${s.beacons} / 8`],
-    ['Derelicts salvaged', `${s.derelicts} / 6`],
-    ['Relics recovered', `${s.relics} / 3`],
-    ['Samples dug up', `${s.samples} / 40`],
+  $('end-grade').textContent = state.grade === '—' ? 'EXPEDITION LOST' : `GRADE ${state.grade}`;
+  $('end-stats').innerHTML = [
+    ['Worlds charted', `${s.worlds} / ${CONFIG.worldCount}`],
+    ['Lantern beacons lit', `${s.beacons} / ${CONFIG.beaconCount}`],
+    ['Derelicts salvaged', `${s.derelicts} / ${CONFIG.derelictCount}`],
+    ['Vaults opened', `${s.relics} / ${CONFIG.anomalyCount}`],
+    ['Samples dug', `${s.samples} / ${CONFIG.sampleTarget}`],
     ['Ember gathered', `${s.ember}`],
-    ['Contract payout', `${s.contractPayout} cr`],
-    ['Final credits', `${s.credits} cr`],
-    ['Sols used', `${s.solsUsed} / 30`],
-  ];
-  const grid = $('end-stats');
-  grid.innerHTML = '';
-  for (const [k, v] of rows) {
-    const kd = document.createElement('div');
-    kd.className = 'stat-key';
-    kd.textContent = k;
-    const vd = document.createElement('div');
-    vd.className = 'stat-val';
-    vd.textContent = v;
-    grid.appendChild(kd);
-    grid.appendChild(vd);
-  }
-  $('end-blurb').textContent = state.filed
-    ? 'The Guild stamps your chart and pays the contracts. The Cinder Reach is mapped — this run.'
-    : state.endReason.startsWith('SHIP')
-      ? 'The Emberwake broke apart in the dark. The Reach keeps what it takes.'
-      : 'Sol 30 ended with the chart unfiled. The Reach keeps its secrets.';
+    ['Credits earned', `${s.credits} cr`],
+    ['Contract payouts', `${s.contractPayout} cr`],
+    ['Sols used', `${s.solsUsed} / ${CONFIG.solsTotal}`],
+  ].map(([k, v]) => `<span class="stat-key">${k}</span><span class="stat-val">${v}</span>`).join('');
+  $('end-blurb').textContent = state.grade === 'S'
+    ? 'A chart the Guild will sing about. The Starless Reach is yours.'
+    : state.grade === 'A' || state.grade === 'B'
+      ? 'A solid chart — the Guild pays, and the Reach keeps its secrets for next time.'
+      : state.grade === 'C'
+        ? 'A partial chart, honestly filed. The Reach is still out there.'
+        : 'The Reach keeps what it takes. Fly it again.';
 }
 
-// ---- HUD ----
+// ---- input hooks: what the keys do back to the screen ----
 
-function refreshHud() {
-  $('hud-fuel-fill').style.width = `${(state.ship.fuel / state.ship.maxFuel) * 100}%`;
-  $('hud-fuel-num').textContent = `${Math.round(state.ship.fuel)}`;
-  $('hud-hull-fill').style.width = `${state.ship.hull}%`;
-  $('hud-hull-num').textContent = `${Math.round(state.ship.hull)}`;
-  $('hud-hull-fill').style.background = state.ship.hull < 30 ? PALETTE.hudRed : PALETTE.hudGreen;
-  $('hud-ember').textContent = `${state.ember}`;
-  $('hud-credits').textContent = `${state.credits} cr`;
-  $('hud-sol').textContent = `SOL ${state.sol}/30`;
-  $('hud-clock-fill').style.width = `${(state.timeLeft / (CONFIG.solsTotal * CONFIG.solSeconds)) * 100}%`;
-  $('hud-worlds').textContent = `${state.worldsCharted}/24`;
-  $('hud-beacons').textContent = `${state.beaconsLit}/8`;
-  $('hud-salvage').textContent = `${state.derelictsSalvaged}/6`;
-  $('hud-samples').textContent = `${state.samples}/40`;
-  $('hud-relics').textContent = `${state.relics}/3`;
-  $('storm-banner').style.display = state.inStorm && state.mode === 'fly' ? 'block' : 'none';
-  $('hint').textContent = hintText();
-  const logEl = $('log-list');
-  logEl.innerHTML = '';
-  for (const entry of state.log.slice(0, 9)) {
-    const li = document.createElement('li');
-    li.innerHTML = `<span class="log-sol">SOL ${entry.sol}</span> ${entry.text}`;
-    logEl.appendChild(li);
-  }
-  const conEl = $('contracts-list');
-  conEl.innerHTML = '';
-  for (const c of state.contracts) {
-    const li = document.createElement('li');
-    li.className = c.done ? 'done' : '';
-    li.textContent = `${c.done ? '✓ ' : ''}${c.name}: ${Math.min(c.have, c.target)}/${c.target} · ${c.reward} cr`;
-    conEl.appendChild(li);
-  }
-}
+const hooks = {
+  begin() {
+    state.mode = 'fly';
+    state.started = true;
+    state.camera = { x: state.ship.x, y: state.ship.y, zoom: 1 };
+    show('title-screen', false);
+    playSound(state, 'dock');
+    logLine(state, `${SHIP_NAME} away from ${PORT_NAME} — the Reach is open.`);
+    refreshHud();
+  },
+  togglePause() {
+    if (state.mode !== 'fly' && state.mode !== 'rover') return;
+    state.paused = !state.paused;
+    logLine(state, state.paused ? 'Paused.' : 'Resumed.');
+    refreshHud();
+  },
+  feedback(msg) {
+    if (!msg) return;
+    if (msg.startsWith('Charted') || msg.includes('opened') || msg.includes('Warped')) playSound(state, 'coin');
+    else if (msg.startsWith('Docked')) playSound(state, 'dock');
+    else if (msg.startsWith('Ping')) playSound(state, 'ping');
+    refreshHud();
+  },
+  refreshCodex,
+};
 
-function hintText() {
-  if (state.mode === 'title') return 'ENTER — begin the expedition';
-  if (state.mode === 'docked') return 'Depot open — refuel, repair, refit, or file the chart';
-  if (state.mode === 'rover') return 'A/D drive · W hop · S dig sample or relic · Q lift off';
-  if (state.mode === 'end') return 'ENTER — fly the Reach again';
-  if (state.paused) return 'PAUSED — P to resume';
-  const parts = ['W thrust · A/D steer · S brake', 'E scan / dock / salvage', 'L land rover', 'B light beacon'];
-  if (nearPort(state)) parts.push('— E docks at Cinderhome');
-  return parts.join(' · ');
-}
+bindInput(state, canvas, hooks);
 
-// ---- starting, ending ----
-
-function beginExpedition() {
-  state.mode = 'fly';
-  state.started = true;
-  state.camera.zoom = 1;
-  show('title-screen', false);
-  logLine(state, `Expedition begun. Chart ${CONFIG.chartTarget} of 24 worlds and file at Cinderhome before Sol 30.`);
-  logLine(state, 'Storm cells drift with the wind — watch the map, and mind Cindral\'s pull.');
-  sound.soundDock();
-}
-
-function endRunHullLost() {
-  expireClock(state);
-  state.endReason = 'SHIP LOST — HULL BREACHED';
-  state.endStats.solsUsed = state.sol;
+$('title-begin').addEventListener('click', () => hooks.begin());
+$('depot-refuel').addEventListener('click', () => {
+  $('depot-msg').textContent = refuel(state, 999);
+  refreshDepot();
+  refreshHud();
+});
+$('depot-repair').addEventListener('click', () => {
+  $('depot-msg').textContent = repairHull(state);
+  refreshDepot();
+  refreshHud();
+});
+$('depot-file').addEventListener('click', () => {
+  fileChart(state);
+  show('depot-screen', false);
   refreshEnd();
   show('end-screen', true);
-}
+  refreshHud();
+});
+$('depot-undock').addEventListener('click', () => {
+  undock(state);
+  show('depot-screen', false);
+  refreshHud();
+});
+$('again-btn').addEventListener('click', () => location.reload());
 
-// ---- input actions ----
+// ---- the loop ----
 
-function onCanvasClick(screenX, screenY) {
-  if (state.mode === 'title') { beginExpedition(); return; }
-  if (state.mode !== 'fly') return;
-  const cam = state.camera;
-  const wx = (screenX - CONFIG.canvasWidth / 2) / cam.zoom + cam.x;
-  const wy = (screenY - CONFIG.canvasHeight / 2) / cam.zoom + cam.y;
-  let best = null;
-  let bestD = Infinity;
-  for (const w of state.worlds) {
-    const d = distance(wx, wy, w.x, w.y);
-    if (d < w.radius + 40 && d < bestD) {
-      bestD = d;
-      best = w;
-    }
-  }
-  if (best) {
-    state.plot = plotCourse(state, best);
-    logLine(state, `Course plotted to ${best.name} — ETA ${state.plot.eta}s, fuel ~${state.plot.fuel}${state.plot.slingshot ? ', slingshot via Cindral −40%' : ''}.`);
-    sound.beep(660, 0.08, 'sine', 0.06);
-  }
-}
-
-function handleActionKeys() {
-  if (input.consume('KeyP')) {
-    if (state.mode === 'fly' || state.mode === 'rover') {
-      state.paused = !state.paused;
-    }
-  }
-  if (input.consume('KeyM')) {
-    sound.setMuted(!sound.isMuted());
-    logLine(state, sound.isMuted() ? 'Sound muted.' : 'Sound on.');
-  }
-  if (state.mode === 'title' && (input.consume('Enter') || input.consume('Space'))) {
-    beginExpedition();
-    return;
-  }
-  if (state.mode === 'end' && (input.consume('Enter') || input.consume('Space'))) {
-    location.search = `?seed=${SEED}`;
-    return;
-  }
-  if (state.paused) return;
-  if (state.mode === 'fly') {
-    if (input.consume('KeyE')) {
-      if (nearPort(state)) {
-        const msg = dockPort(state);
-        $('depot-msg').textContent = msg;
-        refreshDepot();
-        show('depot-screen', true);
-        sound.soundDock();
-      } else {
-        const salvaged = salvageDerelict(state);
-        if (salvaged.startsWith('Salvaged')) {
-          sound.soundSalvage();
-        } else {
-          const scanned = scanWorld(state);
-          if (scanned.startsWith('Charted')) sound.soundScan();
-          else { $('hint').textContent = salvaged === 'No derelict in salvage range.' ? scanned : salvaged; sound.soundError(); }
-        }
+let last = performance.now();
+function frame(now) {
+  const dt = Math.min(0.05, (now - last) / 1000);
+  last = now;
+  if (!SHOT && !state.paused && state.started && (state.mode === 'fly' || state.mode === 'rover')) {
+    if (state.mode === 'fly') {
+      stepShip(state, keys, dt);
+      const clock = stepClock(state, dt);
+      if (clock === 'expired') {
+        endRun(state, 'TIME OUT');
+        refreshEnd();
+        show('end-screen', true);
+      } else if (state.ship.hull <= 0) {
+        endRun(state, 'HULL LOST');
+        refreshEnd();
+        show('end-screen', true);
+      }
+      state.camera.x += (state.ship.x - state.camera.x) * Math.min(1, dt * 4);
+      state.camera.y += (state.ship.y - state.camera.y) * Math.min(1, dt * 4);
+      state.camera.zoom += (1 - state.camera.zoom) * Math.min(1, dt * 2);
+    } else {
+      stepRover(state, keys, dt);
+      const clock = stepClock(state, dt);
+      if (clock === 'expired') {
+        endRun(state, 'TIME OUT');
+        refreshEnd();
+        show('end-screen', true);
       }
     }
-    if (input.consume('KeyL')) {
-      const msg = landRover(state);
-      if (msg.startsWith('Landed')) sound.soundDock();
-      else sound.soundError();
-    }
-    if (input.consume('KeyB')) {
-      const msg = lightBeacon(state);
-      if (msg.startsWith('Beacon')) sound.soundBeacon();
-      else sound.soundError();
-    }
   }
-  if (state.mode === 'rover') {
-    if (input.consume('KeyS')) {
-      const msg = collectSample(state);
-      if (msg.includes('RELIC')) sound.soundRelic();
-      else if (msg.startsWith('Sample')) sound.soundSalvage();
-      else sound.soundError();
-    }
-    if (input.consume('KeyQ') || input.consume('Escape')) liftOff(state);
-  }
-  if (state.mode === 'docked' && input.consume('Escape')) {
-    show('depot-screen', false);
-    undock(state);
-  }
-}
-
-// ---- clock ----
-
-function stepClock(dt) {
-  state.timeLeft -= dt;
-  state.solClock += dt;
-  if (state.solClock >= CONFIG.solSeconds) {
-    state.solClock -= CONFIG.solSeconds;
-    if (state.sol < CONFIG.solsTotal) {
-      state.sol += 1;
-      // The Reach weather shifts every sol: storms pick up a new drift.
-      for (const s of state.storms) {
-        s.vx += (Math.random() - 0.5) * 6;
-        s.vy += (Math.random() - 0.5) * 6;
-        s.vx = clamp(s.vx, -16, 16);
-        s.vy = clamp(s.vy, -12, 12);
-      }
-      logLine(state, `Sol ${state.sol} — storm fronts shift across the Reach.`);
-    }
-  }
-  if (state.timeLeft <= 0 && state.mode !== 'end') {
-    state.timeLeft = 0;
-    expireClock(state);
-    refreshEnd();
-    show('end-screen', true);
-    sound.soundFile();
-  }
-}
-
-// Keep the contract board honest with the expedition state: called after any
-// staged scene (or bulk state change) sets counts directly instead of through
-// the action functions that normally update contracts.
-export function syncContracts(state) {
-  const values = {
-    chart: state.worldsCharted,
-    beacons: state.beaconsLit,
-    salvage: state.derelictsSalvaged,
-    relics: state.relics,
-    samples: state.samples,
-  };
-  for (const c of state.contracts) {
-    c.have = values[c.id] ?? 0;
-    c.done = c.have >= c.target;
-  }
+  render(ctx, minimap, state);
+  refreshHud();
+  requestAnimationFrame(frame);
 }
 
 // ---- staged screenshot scenes ----
 
 function setupShot(shot) {
-  const chartSome = (n) => {
+  const markCharted = (n) => {
     for (let i = 0; i < n; i++) {
       const w = state.worlds[i];
-      w.charted = true;
-      state.worldsCharted += 1;
-      state.ember += w.ember;
+      if (!w.charted) {
+        w.charted = true;
+        state.worldsCharted += 1;
+        state.ember += w.ember;
+      }
     }
   };
   if (shot === 'start') {
     state.mode = 'title';
     state.camera = { x: CONFIG.reachWidth / 2, y: CONFIG.reachHeight / 2, zoom: 0.42 };
-    logLine(state, 'The Cinder Reach: 24 worlds, 8 lantern beacons, 6 lost derelicts, 4 storm cells.');
-    logLine(state, 'Chart 18 worlds, light the chain, salvage the lost — then file at Cinderhome.');
     show('title-screen', true);
   } else if (shot === 'play') {
     state.mode = 'fly';
     state.started = true;
-    state.sol = 7;
-    state.timeLeft = (CONFIG.solsTotal - 6) * CONFIG.solSeconds + 9;
+    state.sol = 6;
+    state.surge = true;
+    state.timeLeft = (CONFIG.solsTotal - 6) * CONFIG.solSeconds + 10;
     state.ship.fuel = 62;
     state.ship.hull = 88;
     state.credits = 486;
     state.creditsEarned = 366;
     state.samples = 12;
     state.stagedThrust = true;
-    chartSome(6);
+    markCharted(5);
     state.beacons[0].lit = true;
     state.beacons[1].lit = true;
     state.beacons[2].lit = true;
     state.beaconsLit = 3;
     state.derelicts[0].salvaged = true;
     state.derelictsSalvaged = 1;
-    const target = state.worlds[9];
-    state.ship.x = target.x - 520;
-    state.ship.y = target.y + 130;
+    const target = state.worlds.find((w) => w.name === 'Thessaly');
+    state.ship.x = target.x - 460;
+    state.ship.y = target.y + 110;
     state.ship.vx = 130;
     state.ship.vy = 55;
     state.ship.angle = 0.5;
-    state.plot = plotCourse(state, target);
-    state.scanAnim = { x: target.x, y: target.y, r: target.radius, t: 0.25, loop: true };
-    state.storms[0].x = state.ship.x + 420;
-    state.storms[0].y = state.ship.y - 160;
-    state.inStorm = false;
-    state.camera = { x: state.ship.x + 140, y: state.ship.y - 40, zoom: 1 };
+    state.plot = { target, dist: 480, eta: 2, fuel: 8, slingshot: true };
+    state.scanAnim = { x: target.x, y: target.y, r: target.radius, t: 0.25, loop: false };
+    state.storms[0].x = state.ship.x + 430;
+    state.storms[0].y = state.ship.y - 170;
+    state.ping = { x: state.anomalies[0].x, y: state.anomalies[0].y, t: 0 };
+    state.anomalies[0].revealed = true;
+    state.camera = { x: state.ship.x + 150, y: state.ship.y - 30, zoom: 1 };
     syncContracts(state);
-    logLine(state, 'Charted Pell — sun glass, uncommon (+5 ember, +30 cr).');
-    logLine(state, `Course plotted to ${target.name} — ETA ${state.plot.eta}s, fuel ~${state.plot.fuel}.`);
+    logLine(state, 'Charted Thessaly — spore bloom, uncommon (+5 ember, +30 cr).');
+    logLine(state, 'Course plotted to Thessaly — ETA 2s, fuel ~8, slingshot via Marrow −40%.');
     logLine(state, 'Lantern beacon 3 lit — the chain grows (+25 cr).');
-    logLine(state, 'Salvaged wreck of the Pale Lantern — +61 cr, +4 ember.');
-    logLine(state, 'Storm cell drifting toward the route — give it room.');
+    logLine(state, 'Salvaged the Silent Cantor — +61 cr, +4 ember.');
+    logLine(state, 'EMBER TIDE SURGE — ember yields doubled, storms raging.');
+    logLine(state, 'Ping: a vault hums north-east, about 620 px out. Follow the arrow.');
     show('title-screen', false);
   } else if (shot === 'rover') {
     state.mode = 'fly';
     state.started = true;
     state.sol = 12;
-    const relicWorld = state.worlds.find((w) => w.hasRelic);
-    state.ship.x = relicWorld.x + relicWorld.radius + 30;
-    state.ship.y = relicWorld.y;
-    chartSome(11);
+    state.timeLeft = (CONFIG.solsTotal - 12) * CONFIG.solSeconds + 10;
+    const landable = state.worlds.find((w) => w.name === 'Thessaly');
+    state.ship.x = landable.x + landable.radius + 30;
+    state.ship.y = landable.y;
+    markCharted(8);
     landRover(state);
     const r = state.rover;
     r.x = 1180;
     r.vx = 60;
-    r.y = terrainHeight(r.phases, 1180);
+    r.y = terrainHeight(r.phases, r.x);
     r.nodes[0].taken = true;
     r.nodes[1].taken = true;
     r.samplesHere = 2;
@@ -371,37 +303,38 @@ function setupShot(shot) {
     state.ship.hull = 91;
     state.beaconsLit = 5;
     for (let i = 0; i < 5; i++) state.beacons[i].lit = true;
-    state.camera = { x: state.ship.x, y: state.ship.y, zoom: 1 };
     syncContracts(state);
-    logLine(state, 'Sample dug up (+6 cr). A golden hum under the dirt — the relic is close.');
+    logLine(state, 'Sample dug up on Thessaly (+6 cr). The ground hums here — dig deeper.');
     show('title-screen', false);
   } else if (shot === 'end') {
     state.mode = 'end';
     state.started = true;
     state.filed = true;
-    state.sol = 27;
-    state.timeLeft = 3 * CONFIG.solSeconds + 12;
-    state.worldsCharted = 21;
-    state.worlds.forEach((w, i) => { if (i < 21) w.charted = true; });
-    state.beaconsLit = 8;
+    state.sol = 22;
+    state.timeLeft = 2 * CONFIG.solSeconds + 14;
+    state.worldsCharted = 10;
+    state.worlds.forEach((w, i) => { if (i < 10) w.charted = true; });
+    state.beaconsLit = 6;
     state.beacons.forEach((b) => { b.lit = true; });
-    state.derelictsSalvaged = 5;
-    state.derelicts.forEach((d, i) => { if (i < 5) d.salvaged = true; });
+    state.derelictsSalvaged = 4;
+    state.derelicts.forEach((d, i) => { if (i < 4) d.salvaged = true; });
+    state.anomaliesFound = 3;
     state.relics = 3;
-    state.samples = 40;
+    state.anomalies.forEach((a) => { a.found = true; a.revealed = true; });
+    state.samples = 30;
     state.ember = 96;
     state.credits = 1624;
     state.creditsEarned = 1504;
     state.grade = 'S';
     state.endReason = 'CHART FILED';
     state.endStats = {
-      worlds: 21, beacons: 8, derelicts: 5, relics: 3, samples: 40, ember: 96,
-      credits: 1624, contractPayout: 1200, solsUsed: 27, grade: 'S',
+      worlds: 10, beacons: 6, derelicts: 4, relics: 3, samples: 30, ember: 96,
+      credits: 1624, contractPayout: 1200, solsUsed: 22, grade: 'S',
     };
     state.camera = { x: state.port.x, y: state.port.y, zoom: 0.6 };
     syncContracts(state);
-    logLine(state, 'Chart filed at Cinderhome — 21/24 worlds, 1200 cr in contract payouts.');
-    logLine(state, 'RELIC recovered on Durnholt — an Old Ember, humming (+150 cr).');
+    logLine(state, 'Chart filed at Port Halcyon — 10/12 worlds, 1200 cr in contract payouts.');
+    logLine(state, 'Vault of the First Cartographer opened — an Old Relic, humming (+150 cr).');
     refreshEnd();
     show('title-screen', false);
     show('end-screen', true);
@@ -415,8 +348,9 @@ function runSelfTest() {
   const check = (name, ok) => results.push(`${ok ? 'PASS' : 'FAIL'} ${name}`);
   try {
     const t = newExpedition(7);
-    check('sector: 24 worlds, 6 derelicts, 8 beacons, 4 storms',
-      t.worlds.length === 24 && t.derelicts.length === 6 && t.beacons.length === 8 && t.storms.length === 4);
+    check('sector: 12 worlds, 5 derelicts, 6 beacons, 3 storms, 3 anomalies, 2 gates',
+      t.worlds.length === 12 && t.derelicts.length === 5 && t.beacons.length === 6
+      && t.storms.length === 3 && t.anomalies.length === 3 && t.gates.length === 2);
     const x0 = t.ship.x;
     const fuel0 = t.ship.fuel;
     stepShip(t, { thrust: true, left: false, right: false, brake: false }, 1);
@@ -428,7 +362,7 @@ function runSelfTest() {
     t.ship.x = t.port.x + 20;
     t.ship.y = t.port.y;
     t.ship.fuel = 40;
-    check('dock: docks at Cinderhome', dockPort(t).startsWith('Docked') && t.mode === 'docked');
+    check('dock: docks at Port Halcyon', dockPort(t).startsWith('Docked') && t.mode === 'docked');
     check('refuel: buys fuel at the depot', refuel(t, 999).startsWith('Refuelled') && t.ship.fuel > 40);
     undock(t);
     const lw = t.worlds.find((w) => w.landable);
@@ -438,7 +372,6 @@ function runSelfTest() {
     const node = t.rover.nodes[0];
     t.rover.x = node.x;
     t.rover.y = terrainHeight(t.rover.phases, node.x);
-    stepRover(t, { thrust: false, left: false, right: false, brake: false }, 0.1);
     check('rover: digs a sample', collectSample(t).startsWith('Sample') && t.samples >= 1);
     liftOff(t);
     const d0 = t.derelicts[0];
@@ -448,132 +381,49 @@ function runSelfTest() {
     const b0 = t.beacons[0];
     t.ship.x = b0.x;
     t.ship.y = b0.y;
-    check('beacon: lights a lantern', lightBeacon(t).startsWith('Beacon') && t.beaconsLit === 1);
+    check('beacon: lights a lantern', lightBeacon(t).startsWith('Lantern') && t.beaconsLit === 1);
     const s0 = t.storms[0];
     t.ship.x = s0.x;
     t.ship.y = s0.y;
-    const hull0 = t.ship.hull;
+    t.ship.hull = 100;
     stepShip(t, { thrust: false, left: false, right: false, brake: false }, 1);
-    check('storm: drains hull inside a cell', t.inStorm && t.ship.hull < hull0);
-    for (const w of t.worlds) {
-      if (t.worldsCharted >= 18) break;
-      if (w.charted) continue;
-      t.ship.x = w.x + w.radius + 10;
-      t.ship.y = w.y;
-      scanWorld(t);
-    }
-    t.ship.x = t.port.x + 20;
-    t.ship.y = t.port.y;
-    dockPort(t);
-    check('file: files the chart with 18+ worlds', fileChart(t) === 'CHART FILED' && t.mode === 'end');
+    check('storm: drains hull inside a cell', t.ship.hull < 100);
+    t.ship.x = t.gates[0].x;
+    t.ship.y = t.gates[0].y;
+    t.ship.fuel = 50;
+    const gx = t.gates[1].x;
+    check('warp: jumps between gates', warpJump(t).startsWith('Warped') && Math.abs(t.ship.x - gx) < 200);
+    const ping = pingAnomaly(t);
+    check('ping: hears a vault bearing', ping.startsWith('Ping') || ping.includes('revealed'));
+    const g = t.giant;
+    t.ship.x = g.x + g.radius + 30;
+    t.ship.y = g.y;
+    t.ship.fuel = 40;
+    stepShip(t, { thrust: false, left: false, right: false, brake: false }, 1);
+    check('scoop: skimming the giant adds fuel', t.ship.fuel > 40);
+    t.worlds.forEach((w, i) => { if (i < 9) w.charted = true; });
+    t.worldsCharted = 9;
+    check('file: files the chart with 9+ worlds', fileChart(t).includes('Chart filed') && t.mode === 'end' && t.grade !== null);
     const t2 = newExpedition(7);
-    expireClock(t2);
-    check('clock: expiry ends the run', t2.mode === 'end' && t2.endReason === 'EXPEDITION LOST');
+    t2.timeLeft = 0.05;
+    check('clock: expiry ends the run', stepClock(t2, 0.1) === 'expired');
   } catch (err) {
     results.push(`FAIL exception: ${err.message}`);
   }
   const passed = results.filter((r) => r.startsWith('PASS')).length;
-  const summary = `SELFTEST ${passed}/${results.length} ${passed === results.length ? 'PASS' : 'FAIL'}`;
-  document.title = summary;
+  const text = `SELFTEST ${passed}/${results.length}\n${results.join('\n')}`;
+  document.title = `SELFTEST ${passed}/${results.length} ${passed === results.length ? 'PASS' : 'FAIL'}`;
   const el = $('selftest');
-  if (el) {
-    el.textContent = `${summary} — ${results.join(' | ')}`;
-    el.style.display = 'block';
-  }
+  el.style.display = 'block';
+  el.textContent = text;
 }
 
-// ---- main loop ----
-
-let lastTime = performance.now();
-let thrustSoundAt = 0;
-
-function frame(now) {
-  const dt = Math.min(0.05, (now - lastTime) / 1000);
-  lastTime = now;
-  const time = now / 1000;
-
-  handleActionKeys();
-
-  if (!state.paused && state.started && state.mode !== 'end' && state.mode !== 'docked' && state.mode !== 'title') {
-    stepStorms(state, dt);
-    if (state.mode === 'fly') {
-      const note = stepShip(state, input.held, dt);
-      if (note === 'hull') {
-        endRunHullLost();
-      } else {
-        clearPlotIfArrived(state);
-        stepClock(dt);
-        if (input.held.thrust && now - thrustSoundAt > 400) {
-          thrustSoundAt = now;
-          sound.soundThrust();
-        }
-      }
-    } else if (state.mode === 'rover') {
-      stepRover(state, input.held, dt);
-      stepClock(dt);
-    }
-  }
-
-  // Camera follows the ship; the title holds the whole Reach in frame.
-  if (state.mode === 'title') {
-    state.camera.x = CONFIG.reachWidth / 2;
-    state.camera.y = CONFIG.reachHeight / 2;
-    state.camera.zoom = 0.42;
-  } else if (state.mode !== 'end' || SHOT === 'end') {
-    const targetZoom = state.mode === 'rover' ? 1 : 1;
-    const tx = state.mode === 'rover' ? state.ship.x : state.ship.x;
-    const ty = state.mode === 'rover' ? state.ship.y : state.ship.y;
-    state.camera.x += (tx - state.camera.x) * 0.08;
-    state.camera.y += (ty - state.camera.y) * 0.08;
-    state.camera.zoom += (targetZoom - state.camera.zoom) * 0.08;
-  }
-
-  if (state.mode === 'rover' && state.rover) {
-    drawRover(ctx, state, time);
-  } else {
-    const thrusting = state.mode === 'fly' && (input.held.thrust || state.stagedThrust);
-    drawSpace(ctx, state, time, thrusting);
-  }
-  $('minimap').style.display = state.mode === 'rover' ? 'none' : 'block';
-  if (state.mode !== 'rover') drawMinimap(miniCtx, state);
-  refreshHud();
-  requestAnimationFrame(frame);
-}
-
-// ---- depot buttons ----
-
-$('depot-refuel').addEventListener('click', () => {
-  $('depot-msg').textContent = refuel(state, 999);
-  refreshDepot();
-});
-$('depot-repair').addEventListener('click', () => {
-  $('depot-msg').textContent = repairHull(state);
-  refreshDepot();
-});
-$('depot-file').addEventListener('click', () => {
-  const msg = fileChart(state);
-  if (state.mode === 'end') {
-    show('depot-screen', false);
-    refreshEnd();
-    show('end-screen', true);
-    sound.soundFile();
-  } else {
-    $('depot-msg').textContent = msg;
-  }
-});
-$('depot-undock').addEventListener('click', () => {
-  show('depot-screen', false);
-  undock(state);
-});
-$('again-btn').addEventListener('click', () => {
-  location.search = `?seed=${SEED}`;
-});
-$('title-begin').addEventListener('click', () => beginExpedition());
-
+if (SHOT) setupShot(SHOT);
+refreshHud();
 if (SELFTEST) {
+  show('title-screen', false);
   runSelfTest();
-} else if (SHOT) {
-  setupShot(SHOT);
+} else {
+  show('title-screen', state.mode === 'title');
 }
-show('title-screen', state.mode === 'title');
 requestAnimationFrame(frame);
