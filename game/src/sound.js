@@ -1,65 +1,55 @@
-'use strict';
-/* GLOAMREACH — sound.js
-   WebAudio bleeps, generated in code. Everything is guarded: if audio is
-   unavailable (headless, no gesture yet) every call is a silent no-op. */
+// Sound for EMBERWAKE: tiny WebAudio bleeps generated in code — no audio files,
+// no network, and silent until the player first interacts with the page.
 
-const Sfx = {
-  ctx: null,
-  muted: false,
-  _thrustAt: 0,
+let audioCtx = null;
+let muted = false;
 
-  ensure() {
-    if (this.ctx) {
-      if (this.ctx.state === 'suspended') this.ctx.resume().catch(() => {});
-      return;
-    }
-    try {
-      const AC = window.AudioContext || window.webkitAudioContext;
-      if (!AC) return;
-      this.ctx = new AC();
-    } catch (e) { this.ctx = null; }
-  },
+export function setMuted(value) {
+  muted = value;
+}
 
-  tone(freq, dur, type, vol, slideTo) {
-    if (this.muted) return;
-    try {
-      this.ensure();
-      if (!this.ctx) return;
-      const t0 = this.ctx.currentTime;
-      const osc = this.ctx.createOscillator();
-      const g = this.ctx.createGain();
-      osc.type = type || 'sine';
-      osc.frequency.setValueAtTime(freq, t0);
-      if (slideTo) osc.frequency.exponentialRampToValueAtTime(Math.max(20, slideTo), t0 + dur);
-      g.gain.setValueAtTime(vol || 0.08, t0);
-      g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
-      osc.connect(g); g.connect(this.ctx.destination);
-      osc.start(t0); osc.stop(t0 + dur + 0.02);
-    } catch (e) { /* audio unavailable: stay silent */ }
-  },
+export function isMuted() {
+  return muted;
+}
 
-  /* Called every frame while thrusting; throttled internally. */
-  thrustTick(now) {
-    if (this.muted) return;
-    if (now - this._thrustAt < 130) return;
-    this._thrustAt = now;
-    this.tone(88, 0.12, 'sawtooth', 0.035, 60);
-  },
+function ensureAudio() {
+  if (audioCtx) return audioCtx;
+  try {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return null;
+    audioCtx = new AC();
+  } catch {
+    audioCtx = null;
+  }
+  return audioCtx;
+}
 
-  scan() { this.tone(660, 0.16, 'sine', 0.09, 990); setTimeout(() => this.tone(990, 0.2, 'sine', 0.07, 1320), 90); },
-  pickup() { this.tone(520, 0.1, 'triangle', 0.1, 780); },
-  relic() {
-    this.tone(392, 0.22, 'sine', 0.1);
-    setTimeout(() => this.tone(523, 0.22, 'sine', 0.1), 140);
-    setTimeout(() => this.tone(784, 0.34, 'sine', 0.1), 280);
-  },
-  dock() { this.tone(330, 0.18, 'triangle', 0.09, 440); setTimeout(() => this.tone(440, 0.26, 'triangle', 0.08), 150); },
-  alarm() { this.tone(220, 0.16, 'square', 0.05, 180); },
-  assist() { this.tone(300, 0.3, 'sine', 0.09, 900); },
-  click() { this.tone(700, 0.05, 'square', 0.05); },
-  error() { this.tone(160, 0.2, 'square', 0.06, 110); },
-  land() { this.tone(240, 0.25, 'triangle', 0.09, 120); },
-  win() {
-    [523, 659, 784, 1046].forEach((f, i) => setTimeout(() => this.tone(f, 0.3, 'sine', 0.09), i * 160));
-  },
-};
+export function beep(freq, dur, type, vol) {
+  if (muted) return;
+  const ctx = ensureAudio();
+  if (!ctx) return;
+  try {
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = type || 'sine';
+    osc.frequency.value = freq;
+    gain.gain.setValueAtTime(vol || 0.08, ctx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + dur);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start();
+    osc.stop(ctx.currentTime + dur);
+  } catch {
+    // Audio is decoration; a failure never stops the game.
+  }
+}
+
+export function soundScan() { beep(880, 0.18, 'sine', 0.09); setTimeout(() => beep(1320, 0.22, 'sine', 0.07), 90); }
+export function soundThrust() { beep(120, 0.08, 'sawtooth', 0.03); }
+export function soundSalvage() { beep(520, 0.12, 'triangle', 0.09); setTimeout(() => beep(660, 0.14, 'triangle', 0.08), 80); }
+export function soundBeacon() { beep(1046, 0.25, 'sine', 0.09); setTimeout(() => beep(1568, 0.3, 'sine', 0.06), 120); }
+export function soundRelic() { [523, 659, 784, 1046].forEach((f, i) => setTimeout(() => beep(f, 0.3, 'sine', 0.08), i * 110)); }
+export function soundStorm() { beep(180, 0.3, 'sawtooth', 0.05); }
+export function soundDock() { beep(392, 0.15, 'triangle', 0.08); setTimeout(() => beep(523, 0.2, 'triangle', 0.08), 100); }
+export function soundFile() { [392, 523, 659, 784].forEach((f, i) => setTimeout(() => beep(f, 0.25, 'triangle', 0.08), i * 120)); }
+export function soundError() { beep(160, 0.15, 'square', 0.05); }
