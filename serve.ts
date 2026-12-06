@@ -1,4 +1,4 @@
-// A tiny static server for EMBERWAKE's game/ folder (Node 22, standard library
+// A tiny static server for LUMENWAKE's game/ folder (Node 22, standard library
 // only): `node serve.ts` serves game/ on http://localhost:8080 so the game can be
 // played and screenshotted in desktop Chrome without a build step. Development
 // convenience only — it refuses every path outside game/.
