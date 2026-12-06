@@ -3,55 +3,63 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>EMBERWAKE — Chart the Cinder Reach</title>
+<title>LUMENWAKE — Chart the Starless Reach</title>
 <style>
   :root {
-    --panel: rgba(8, 14, 30, 0.88);
-    --border: #2e4a6b;
-    --text: #dfe9f5;
-    --dim: #8fa3bd;
-    --gold: #ffc857;
+    --panel: rgba(7, 13, 28, 0.88);
+    --border: #2c4768;
+    --text: #dde8f4;
+    --dim: #8ba1bc;
+    --gold: #ffcf5e;
     --ember: #ff7a2f;
-    --green: #7ee787;
-    --red: #ff6b6b;
-    --cyan: #5fd4e6;
+    --green: #7fe68a;
+    --red: #ff6d6d;
+    --cyan: #63d6e8;
+    --pink: #ff9de2;
   }
   * { box-sizing: border-box; margin: 0; padding: 0; }
-  html, body { width: 100%; height: 100%; overflow: hidden; background: #070b1a; }
+  html, body { width: 100%; height: 100%; overflow: hidden; background: #060a18; }
   body { font-family: ui-monospace, Menlo, Consolas, monospace; color: var(--text); }
   #stage { position: relative; width: 1280px; height: 800px; margin: 0 auto; }
-  #game { display: block; width: 1280px; height: 800px; background: #070b1a; }
+  #game { display: block; width: 1280px; height: 800px; background: #060a18; }
 
   /* ---- top HUD bar ---- */
-  #hud { position: absolute; top: 0; left: 0; right: 0; display: flex; gap: 14px;
-    align-items: center; padding: 8px 14px; background: var(--panel);
+  #hud { position: absolute; top: 0; left: 0; right: 0; display: flex; gap: 10px;
+    align-items: center; padding: 8px 12px; background: var(--panel);
     border-bottom: 1px solid var(--border); font-size: 13px; z-index: 5; }
   #hud .brand { font-size: 16px; font-weight: 700; color: var(--gold); letter-spacing: 2px; white-space: nowrap; }
   .meter { display: flex; align-items: center; gap: 6px; white-space: nowrap; }
   .meter .label { color: var(--dim); font-size: 11px; }
-  .bar { width: 90px; height: 10px; background: #16233a; border: 1px solid var(--border); }
+  .bar { width: 74px; height: 10px; background: #16233a; border: 1px solid var(--border); }
   .bar > div { height: 100%; background: var(--ember); }
   #hud-hull-fill { background: var(--green); }
+  #hud-heat-fill { background: var(--red); }
   .stat { white-space: nowrap; }
   .stat b { color: var(--gold); }
   .stat .lbl { color: var(--dim); font-size: 11px; }
-  #hud-clock { width: 110px; }
+  #hud-clock { width: 86px; }
   #hud-clock-fill { background: var(--cyan); }
 
-  /* ---- right panels: log + contracts ---- */
-  #side { position: absolute; top: 52px; right: 10px; width: 288px; z-index: 5;
+  /* ---- right panels: log + contracts + codex ---- */
+  #side { position: absolute; top: 52px; right: 10px; width: 292px; z-index: 5;
     display: flex; flex-direction: column; gap: 10px; }
   .panel { background: var(--panel); border: 1px solid var(--border); padding: 10px 12px; }
   .panel h2 { font-size: 12px; letter-spacing: 2px; color: var(--gold); margin-bottom: 8px; }
   #log-list { list-style: none; font-size: 12px; line-height: 1.5; max-height: 208px; overflow: hidden; }
-  #log-list li { border-bottom: 1px solid rgba(46, 74, 107, 0.5); padding: 3px 0; }
+  #log-list li { border-bottom: 1px solid rgba(44, 71, 104, 0.5); padding: 3px 0; }
   #log-list .log-sol { color: var(--cyan); }
   #contracts-list { list-style: none; font-size: 12px; line-height: 1.7; }
   #contracts-list li.done { color: var(--green); }
+  #codex-panel { display: none; }
+  #codex-list { list-style: none; font-size: 12px; line-height: 1.6; max-height: 220px; overflow: hidden; }
+  #codex-list b { color: var(--gold); }
 
-  /* ---- storm banner + hint bar ---- */
+  /* ---- banners + hint bar ---- */
   #storm-banner { display: none; position: absolute; top: 52px; left: 50%; transform: translateX(-50%);
     background: rgba(90, 20, 90, 0.9); border: 1px solid #c78cff; color: #f0d8ff;
+    padding: 7px 18px; font-size: 13px; letter-spacing: 1px; z-index: 6; }
+  #surge-banner { display: none; position: absolute; top: 92px; left: 50%; transform: translateX(-50%);
+    background: rgba(122, 58, 16, 0.92); border: 1px solid var(--ember); color: #ffe8d0;
     padding: 7px 18px; font-size: 13px; letter-spacing: 1px; z-index: 6; }
   #hint { position: absolute; bottom: 10px; left: 50%; transform: translateX(-50%);
     background: var(--panel); border: 1px solid var(--border); padding: 7px 16px;
@@ -60,13 +68,13 @@
 
   /* ---- minimap ---- */
   #minimap { position: absolute; right: 10px; bottom: 44px; width: 210px; height: 146px;
-    border: 1px solid var(--border); z-index: 5; background: rgba(8, 14, 30, 0.85); }
+    border: 1px solid var(--border); z-index: 5; background: rgba(7, 13, 28, 0.85); }
 
   /* ---- overlays ---- */
   .overlay { position: absolute; inset: 0; display: none; align-items: center; justify-content: center;
     background: rgba(4, 7, 16, 0.72); z-index: 10; }
   .card { background: var(--panel); border: 1px solid var(--border); padding: 28px 34px;
-    max-width: 640px; text-align: center; }
+    max-width: 660px; text-align: center; }
   .card h1 { font-size: 44px; letter-spacing: 6px; color: var(--gold); margin-bottom: 6px; }
   .card h2 { font-size: 22px; letter-spacing: 3px; color: var(--gold); margin-bottom: 10px; }
   .card .sub { font-size: 14px; color: var(--cyan); letter-spacing: 2px; margin-bottom: 16px; }
@@ -92,7 +100,7 @@
   #end-blurb { font-size: 13px; color: var(--dim); margin-bottom: 16px; }
   #selftest { display: none; position: absolute; left: 10px; bottom: 44px; z-index: 20;
     background: #101c30; border: 1px solid var(--border); color: var(--green);
-    font-size: 11px; padding: 8px 10px; max-width: 700px; }
+    font-size: 11px; padding: 8px 10px; max-width: 700px; white-space: pre-line; }
 </style>
 </head>
 <body>
@@ -100,42 +108,49 @@
   <canvas id="game" width="1280" height="800"></canvas>
 
   <div id="hud">
-    <span class="brand">EMBERWAKE</span>
+    <span class="brand">LUMENWAKE</span>
     <span class="meter"><span class="label">FUEL</span><span class="bar"><div id="hud-fuel-fill" style="width:100%"></div></span><span id="hud-fuel-num">100</span></span>
     <span class="meter"><span class="label">HULL</span><span class="bar"><div id="hud-hull-fill" style="width:100%"></div></span><span id="hud-hull-num">100</span></span>
+    <span class="meter" id="hud-heat"><span class="label">HEAT</span><span class="bar"><div id="hud-heat-fill" style="width:0%"></div></span><span id="hud-heat-num">0°</span></span>
     <span class="stat"><span class="lbl">EMBER </span><b id="hud-ember">0</b></span>
     <span class="stat"><span class="lbl">CREDITS </span><b id="hud-credits">120 cr</b></span>
-    <span class="stat"><span class="lbl">WORLDS </span><b id="hud-worlds">0/24</b></span>
-    <span class="stat"><span class="lbl">BEACONS </span><b id="hud-beacons">0/8</b></span>
-    <span class="stat"><span class="lbl">SALVAGE </span><b id="hud-salvage">0/6</b></span>
-    <span class="stat"><span class="lbl">SAMPLES </span><b id="hud-samples">0/40</b></span>
-    <span class="stat"><span class="lbl">RELICS </span><b id="hud-relics">0/3</b></span>
-    <span class="meter"><span class="label" id="hud-sol">SOL 1/30</span><span class="bar" id="hud-clock"><div id="hud-clock-fill" style="width:100%"></div></span></span>
+    <span class="stat"><span class="lbl">WORLDS </span><b id="hud-worlds">0/12</b></span>
+    <span class="stat"><span class="lbl">BEACONS </span><b id="hud-beacons">0/6</b></span>
+    <span class="stat"><span class="lbl">SALVAGE </span><b id="hud-salvage">0/5</b></span>
+    <span class="stat"><span class="lbl">SAMPLES </span><b id="hud-samples">0/30</b></span>
+    <span class="stat"><span class="lbl">VAULTS </span><b id="hud-vaults">0/3</b></span>
+    <span class="meter"><span class="label" id="hud-sol">SOL 1/24</span><span class="bar" id="hud-clock"><div id="hud-clock-fill" style="width:100%"></div></span></span>
   </div>
 
   <div id="side">
     <div class="panel"><h2>DISCOVERY LOG</h2><ul id="log-list"></ul></div>
     <div class="panel"><h2>GUILD CONTRACTS</h2><ul id="contracts-list"></ul></div>
+    <div class="panel" id="codex-panel"><h2>CODEX — WHAT YOU FOUND (C)</h2><ul id="codex-list"></ul></div>
   </div>
 
   <div id="storm-banner">⚠ STORM CELL — HULL TAKING DAMAGE · BURN CLEAR ⚠</div>
+  <div id="surge-banner">✦ EMBER TIDE SURGE — EMBER YIELDS ×2 · STORMS RAGING ✦</div>
   <canvas id="minimap" width="210" height="146"></canvas>
   <div id="hint">ENTER — begin the expedition</div>
   <div id="selftest"></div>
 
   <div class="overlay" id="title-screen">
     <div class="card">
-      <h1>EMBERWAKE</h1>
-      <div class="sub">CHART THE CINDER REACH</div>
-      <p>Twenty-four worlds drift in a storm-swept Reach. Your ship, the <b>SS Emberwake</b>, has
-      30 sols to chart 18 of them, light the 8 lantern beacons, salvage the lost derelicts, and
-      dig the Old Relics out of the dirt — then file the chart at Port Cinderhome.</p>
-      <p>Storm cells drift with the wind and chew hull. The ringed giant Cindral bends every
-      nearby course — plot past it and the slingshot pays 40% of your fuel.</p>
+      <h1>LUMENWAKE</h1>
+      <div class="sub">CHART THE STARLESS REACH</div>
+      <p>Twelve worlds drift in the Starless Reach, and three vaults hum somewhere
+      between them. Your ship, the <b>SS Lumenwake</b>, has 24 sols to chart 9 worlds,
+      light the 6 lantern beacons, salvage the lost derelicts, and open the vaults —
+      then file the chart at Port Halcyon.</p>
+      <p>Skim the giant <b>Marrow</b> to scoop fuel, but mind the heat. Bend a course past
+      Marrow and the slingshot pays 40% of your fuel. Every sixth sol the Ember Tide
+      surges — ember yields double while the storms rage. Two warp gates span the
+      Reach; ping <b>X</b> and follow the arrow to the vaults.</p>
       <div class="keys">
         <b>W / ↑</b> thrust &nbsp; <b>A D / ← →</b> steer &nbsp; <b>S / ↓</b> brake<br>
-        <b>Click a world</b> plot a course &nbsp; <b>E</b> scan / dock / salvage<br>
-        <b>L</b> land the rover &nbsp; <b>B</b> light a beacon &nbsp; <b>P</b> pause &nbsp; <b>M</b> mute
+        <b>Click a world</b> plot a course &nbsp; <b>E</b> scan / dock / open vault<br>
+        <b>L</b> land the rover &nbsp; <b>B</b> light a beacon &nbsp; <b>X</b> ping a vault &nbsp; <b>G</b> warp<br>
+        <b>C</b> codex &nbsp; <b>P</b> pause &nbsp; <b>M</b> mute
       </div>
       <button class="primary" id="title-begin">BEGIN THE EXPEDITION</button>
     </div>
@@ -143,7 +158,7 @@
 
   <div class="overlay" id="depot-screen">
     <div class="card">
-      <h2>⚓ CINDERHOME DEPOT</h2>
+      <h2>⚓ PORT HALCYON DEPOT</h2>
       <div class="depot-row"><span id="depot-fuel">Fuel</span><span id="depot-credits">Credits</span></div>
       <div class="depot-row"><span id="depot-hull">Hull</span><span></span></div>
       <div id="depot-msg"></div>
